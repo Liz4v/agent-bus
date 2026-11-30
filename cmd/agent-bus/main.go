@@ -231,13 +231,15 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	wakeOpt := shim.WakeOptionsFromEnv()
 	wakeOpt.Log = log
 	wakeOpt.Socket = *wakeSocket
-	if w, err := shim.StartWake(mirror, sess, wakeOpt); err != nil {
-		log.Warn("running without a wake socket", "err", err)
+	w, wakeErr := shim.StartWake(mirror, sess, wakeOpt)
+	if wakeErr != nil {
+		log.Warn("running without a wake socket", "err", wakeErr)
 	} else {
 		defer w.Close()
 		wakeInfo = w
 	}
 	tools := shim.NewTools(sess, mirror, wakeInfo, setupErr, hostmaster)
+	tools.SetWakeError(wakeErr)
 	srv := tools.NewMCPServer(version)
 	if err := tools.Run(ctx, srv, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(stderr, "agent-bus shim: %v\n", err)

@@ -33,6 +33,7 @@ type Tools struct {
 	exePath func() (string, error)
 
 	setupErr   error // non-nil: every tool returns it (missing file, pin or credential)
+	wakeErr    error // why the wake socket could not start, if it could not
 	hostmaster bool  // register the admin tools
 	keeper     *keeper
 
@@ -54,6 +55,10 @@ func NewTools(sess *Session, m *Mirror, wake WakeInfo, setupErr error, hostmaste
 	}
 	return t
 }
+
+// SetWakeError records why the wake socket could not start, so wake_command
+// can tell the human instead of only the shim's log.
+func (t *Tools) SetWakeError(err error) { t.wakeErr = err }
 
 // guard makes a tool handler return the setup error when the shim is not set up.
 func guard[In any](t *Tools, h func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, toolOut, error)) func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, toolOut, error) {
@@ -325,7 +330,11 @@ func (t *Tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readArgs) (
 
 func (t *Tools) wakeCommand(_ context.Context, _ *mcp.CallToolRequest, _ noArgs) (*mcp.CallToolResult, toolOut, error) {
 	if t.wake == nil || t.wake.Path() == "" {
-		return t.fail("The wake socket is not available in this shim, so peers cannot wake this session. Call read to check for messages.")
+		msg := "The wake socket is not available in this shim, so peers cannot wake this session. Call read to check for messages."
+		if t.wakeErr != nil {
+			msg += " Tell the user the reason, which they can fix: " + t.wakeErr.Error() + "."
+		}
+		return t.fail(msg)
 	}
 	exe := "agent-bus"
 	if t.exePath != nil {

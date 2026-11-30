@@ -611,6 +611,11 @@ func TestWakeCommandHappyPath(t *testing.T) {
 	if text, isErr := a.call("wake_command", nil); !isErr || !strings.Contains(text, "not available") {
 		t.Fatalf("no socket: %v %s", isErr, text)
 	}
+	// the reason the socket could not start reaches the agent
+	a.tools.SetWakeError(errors.New("refusing wake directory: /tmp/x has mode 755"))
+	if text, isErr := a.call("wake_command", nil); !isErr || !strings.Contains(text, "has mode 755") {
+		t.Fatalf("no socket, with a reason: %v %s", isErr, text)
+	}
 	if tb.totalHits() != 0 {
 		t.Fatal("wake_command contacted the broker")
 	}
