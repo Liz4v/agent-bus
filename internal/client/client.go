@@ -126,7 +126,12 @@ func (c *Client) do(ctx context.Context, token, method, path string, in, out any
 		}
 		return ae
 	}
-	if out != nil && len(data) > 0 {
+	if len(data) == 0 && resp.StatusCode != http.StatusNoContent {
+		// Every broker success carries a JSON body except 204. An empty 2xx
+		// means the request ended without an answer: never report success.
+		return fmt.Errorf("broker %s: empty response (status %d)", c.base, resp.StatusCode)
+	}
+	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
 			return fmt.Errorf("broker %s: bad response: %w", c.base, err)
 		}

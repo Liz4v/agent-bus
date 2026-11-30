@@ -129,7 +129,12 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	var be *Error
 	if !errors.As(err, &be) {
 		if r.Context().Err() != nil {
-			return // the client went away
+			// The client went away, or the broker is shutting down. Answer
+			// anyway: returning without a write would make net/http send an
+			// empty 200, which a client would take for success.
+			be = newErr(http.StatusServiceUnavailable, protocol.CodeUnavailable, "the broker is shutting down; retry")
+			s.writeJSON(w, be.Status, protocol.ErrorBody{Error: protocol.ErrorDetail{Code: be.Code, Message: be.Message}})
+			return
 		}
 		s.log.Error("internal error", "path", r.URL.Path, "err", err)
 		be = newErr(http.StatusInternalServerError, protocol.CodeInternal, "internal error")
@@ -251,6 +256,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, session int64) {
 		case <-signal:
 		case <-timer.C:
 		case <-ctx.Done():
+			s.writeErr(w, r, ctx.Err()) // 503, never an empty 200
 			return
 		}
 		req.Ack = 0 // do not ack again

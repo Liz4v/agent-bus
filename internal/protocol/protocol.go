@@ -40,6 +40,7 @@ const (
 	CodeUnauthorized    = "unauthorized"
 	CodeBadRequest      = "bad_request"
 	CodeInternal        = "internal"
+	CodeUnavailable     = "unavailable" // the broker is shutting down; retry
 )
 
 // Message kinds.

@@ -251,3 +251,20 @@ func TestCancelledContextAbortsSync(t *testing.T) {
 		t.Fatal("cancelled sync did not return")
 	}
 }
+
+// TestEmptySuccessIsAnError: a 2xx with no body (other than 204) means the
+// request ended without an answer, so the client must not report success.
+func TestEmptySuccessIsAnError(t *testing.T) {
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	c, err := New(Config{BaseURL: ts.URL, Pin: pin, Credential: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.CloseIdleConnections)
+	if err := c.Send(bg, "tok", "bob", "hi"); err == nil || !strings.Contains(err.Error(), "empty response") {
+		t.Fatalf("send on an empty 200: err %v, want an empty-response error", err)
+	}
+	if _, err := c.Sync(bg, "tok", protocol.SyncRequest{}); err == nil {
+		t.Fatal("sync on an empty 200 succeeded")
+	}
+}

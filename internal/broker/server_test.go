@@ -467,13 +467,14 @@ func TestInternalErrorIs500AndHidesDetails(t *testing.T) {
 	if rec.Code != 500 || errCode(rec.Body.Bytes()) != protocol.CodeInternal || strings.Contains(rec.Body.String(), "EOF") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	// a cancelled request writes nothing
+	// a cancelled request (vanished client or broker shutdown) gets 503,
+	// never an empty 200
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
 	rec = httptest.NewRecorder()
 	NewServer(e.s, NewTracker(nil), nil).writeErr(rec, req.WithContext(ctx), io.ErrUnexpectedEOF)
-	if rec.Body.Len() != 0 {
-		t.Fatalf("wrote %q for a vanished client", rec.Body)
+	if rec.Code != http.StatusServiceUnavailable || errCode(rec.Body.Bytes()) != protocol.CodeUnavailable {
+		t.Fatalf("cancelled request: %d %q, want 503 %s", rec.Code, rec.Body, protocol.CodeUnavailable)
 	}
 }
 
@@ -745,4 +746,36 @@ func TestRunServesTLSOnlyWithControlSocketAndLogsOneClaimCode(t *testing.T) {
 	}
 	cancel2()
 	<-done
+}
+
+// TestShutdownAnswers503NeverEmpty200: when the broker's base context is
+// cancelled (SIGTERM), an in-flight long-poll and any request that fails on
+// the cancelled context get 503 unavailable. Returning without a write would
+// make net/http send an empty 200, which clients took for success: a mirror
+// that applied it lost its name, and a send reported "Sent".
+func TestShutdownAnswers503NeverEmpty200(t *testing.T) {
+	s, clk := openTestStore(t)
+	tr := NewTracker(clk.Now)
+	base, stop := context.WithCancel(context.Background())
+	defer stop()
+	ts := httptest.NewUnstartedServer(NewServer(s, tr, slog.New(slog.NewTextHandler(io.Discard, nil))).Handler())
+	ts.Config.BaseContext = func(net.Listener) context.Context { return base }
+	ts.Start()
+	t.Cleanup(ts.Close)
+	e := &httpEnv{t: t, ts: ts, s: s, logs: &syncBuffer{}, tr: tr}
+
+	a, b := e.session(), e.session()
+	e.claimOK(a, "alice")
+	e.claimOK(b, "bob")
+	_, r0, _ := e.sync(a, protocol.SyncRequest{})
+	ch := asyncSync(e, a, protocol.SyncRequest{Version: r0.Version, Wait: 10})
+	notYet(t, ch)
+	stop()
+	if r := await(t, ch); r.code != http.StatusServiceUnavailable {
+		t.Fatalf("long-poll at shutdown: got %d, want 503", r.code)
+	}
+	code, body := e.send(b, "alice", "hi")
+	if code != http.StatusServiceUnavailable || errCode(body) != protocol.CodeUnavailable {
+		t.Fatalf("send at shutdown: got %d %s, want 503 %s", code, body, protocol.CodeUnavailable)
+	}
 }
