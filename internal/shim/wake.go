@@ -50,7 +50,7 @@ type Wake struct {
 
 	dir, sock, index string
 	ln               net.Listener
-	sockInfo         os.FileInfo // fixed path only: the inode this shim created
+	lock             *os.File // fixed path only: flock held on <path>.lock for the shim's lifetime
 	armed            atomic.Int32
 
 	mu     sync.Mutex
@@ -184,33 +184,70 @@ func startFixedWake(w *Wake) (*Wake, error) {
 	if err := CheckSocketDir(w.dir, opt.UID); err != nil {
 		return nil, fmt.Errorf("refusing wake directory: %w", err)
 	}
-	if err := claimFixedPath(path, opt); err != nil {
+	deadline := time.Now().Add(opt.HandoverWait)
+	lock, err := lockFixedPath(path, deadline, opt.HandoverPoll)
+	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", path)
+	if err := claimFixedPath(path, opt, deadline); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
+		lock.Close()
 		return nil, fmt.Errorf("listen on %s: %w", path, err)
 	}
+	// Close removes the path itself, while it still holds the lock. Go's
+	// default unlink-on-close would free the path before that, and a
+	// successor's socket could then get the same inode number.
+	ln.SetUnlinkOnClose(false)
 	if err := os.Chmod(path, 0o600); err != nil {
 		ln.Close()
+		os.Remove(path)
+		lock.Close()
 		return nil, err
 	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		ln.Close()
-		return nil, err
-	}
-	w.sock, w.ln, w.sockInfo = path, ln, fi
+	w.sock, w.ln, w.lock = path, ln, lock
 	w.wg.Add(1)
 	go w.acceptLoop()
 	return w, nil
 }
 
+// lockFixedPath takes an exclusive flock on <path>.lock, polling until
+// deadline. The lock is held for the shim's whole lifetime and released by
+// the kernel if the shim dies, so only its holder ever removes or binds the
+// socket path: a shim that is shutting down can never delete the socket of
+// the shim that replaced it, and two successors cannot both reclaim a stale
+// socket.
+func lockFixedPath(path string, deadline time.Time, poll time.Duration) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open wake lock: %w", err)
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("lock %s.lock: %w", path, err)
+		}
+		if !time.Now().Before(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("%s is served by another shim", path)
+		}
+		time.Sleep(poll)
+	}
+}
+
 // claimFixedPath makes sure nothing live occupies path: a stale socket (dial
 // gives exactly ECONNREFUSED) is removed; a live one is re-checked until the
-// handover window ends; anything else is refused without removing.
-func claimFixedPath(path string, opt WakeOptions) error {
-	deadline := time.Now().Add(opt.HandoverWait)
+// handover window ends; anything else is refused without removing. The caller
+// holds the path's lock, so a live socket here belongs to a shim that does not
+// take the lock (an older agent-bus).
+func claimFixedPath(path string, opt WakeOptions, deadline time.Time) error {
 	for {
 		fi, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -284,13 +321,11 @@ func (w *Wake) Close() {
 	w.mu.Unlock()
 	w.ln.Close()
 	w.wg.Wait()
-	if w.sockInfo != nil {
-		// Fixed path: a successor may already have bound a new socket here.
-		if fi, err := os.Lstat(w.sock); err == nil && os.SameFile(fi, w.sockInfo) {
-			os.Remove(w.sock)
-		}
-	} else {
-		os.Remove(w.sock)
+	os.Remove(w.sock)
+	if w.lock != nil {
+		// Fixed path: release the lock only after removing our socket, so a
+		// successor binds only once the path is free.
+		w.lock.Close()
 	}
 	if w.index == "" {
 		return

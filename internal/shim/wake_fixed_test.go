@@ -66,8 +66,8 @@ func TestFixedSocketFreshPathCreatesParent(t *testing.T) {
 		t.Fatalf("status %+v", r)
 	}
 	ents, _ := os.ReadDir(filepath.Dir(path))
-	if len(ents) != 1 {
-		t.Fatalf("expected only the socket in the directory, got %v", ents)
+	if len(ents) != 2 || ents[0].Name() != "w.sock" || ents[1].Name() != "w.sock.lock" {
+		t.Fatalf("expected only the socket and its lock in the directory, got %v", ents)
 	}
 	w.Close()
 	w.Close() // a second Close is safe
@@ -175,21 +175,51 @@ func TestFixedSocketOtherDialErrorRefusesWithoutRemoving(t *testing.T) {
 	}
 }
 
+// TestFixedSocketCloseLeavesSuccessorSocket: a successor started while the
+// predecessor still serves waits for the predecessor's lock, and the
+// predecessor's Close never removes the successor's socket. Before the lock,
+// Close compared inodes with os.SameFile, and on ext4 the successor's socket
+// often reused the freed inode number, so Close deleted it.
 func TestFixedSocketCloseLeavesSuccessorSocket(t *testing.T) {
 	path := filepath.Join(shortTempDir(t), "w.sock")
-	w, err := startFixed(t, path, nil)
-	if err != nil {
+	for i := 0; i < 20; i++ {
+		first, err := startFixed(t, path, nil)
+		if err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+		succ := make(chan *Wake, 1)
+		go func() {
+			w, err := startFixed(t, path, func(o *WakeOptions) {
+				o.HandoverWait = 3 * time.Second
+				o.HandoverPoll = 5 * time.Millisecond
+			})
+			if err != nil {
+				t.Errorf("round %d: successor: %v", i, err)
+			}
+			succ <- w
+		}()
+		time.Sleep(20 * time.Millisecond) // the successor is polling the lock
+		first.Close()
+		w := <-succ
+		if w == nil {
+			t.FailNow()
+		}
+		first.Close() // a second Close must not touch the successor's socket
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("round %d: successor's socket was removed: %v", i, err)
+		}
+		statusOf(t, path)
+		w.Close()
+	}
+}
+
+func TestFixedSocketSecondShimRefusedWhileLockHeld(t *testing.T) {
+	path := filepath.Join(shortTempDir(t), "w.sock")
+	if _, err := startFixed(t, path, nil); err != nil {
 		t.Fatal(err)
 	}
-	w.ln.Close() // unlinks the path, like a dying predecessor
-	succ, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
+	os.Remove(path) // even with the socket file gone, the holder's lock stands
+	if _, err := startFixed(t, path, fastHandover); err == nil {
+		t.Fatal("a second shim took the path while the first held its lock")
 	}
-	defer succ.Close()
-	w.Close() // must not delete the successor's socket
-	if _, err := os.Lstat(path); err != nil {
-		t.Fatalf("successor's socket was removed: %v", err)
-	}
-	w.Close() // the cleanup's second Close is safe
 }
