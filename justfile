@@ -23,6 +23,14 @@ linux-armv7:
     mkdir -p dist
     CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-armv7 ./cmd/agent-bus
 
+windows-amd64:
+    mkdir -p dist
+    CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags '{{ldflags}}' -o dist/agent-bus-windows-amd64.exe ./cmd/agent-bus
+
+windows-arm64:
+    mkdir -p dist
+    CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -ldflags '{{ldflags}}' -o dist/agent-bus-windows-arm64.exe ./cmd/agent-bus
+
 # Upload to a temporary name next to the installed binary, then rename it over
 # the installed path. Writing over the running binary fails with ETXTBSY on
 # every deploy after the first; rename replaces the directory entry and leaves

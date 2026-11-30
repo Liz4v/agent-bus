@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -398,6 +399,9 @@ func TestStatusErrorWhileBrokerDown(t *testing.T) {
 }
 
 func TestSocketAndIndexPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	e := newWakeEnv(t, WakeOptions{PPID: 4242})
 	for path, want := range map[string]os.FileMode{e.dir: 0o700, e.w.Path(): 0o600, e.w.IndexPath(): 0o600} {
 		fi, err := os.Stat(path)

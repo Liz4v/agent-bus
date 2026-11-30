@@ -11,9 +11,9 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -48,7 +48,7 @@ func ListenControl(path string, store *Store, fingerprint string, log *slog.Logg
 		case err == nil:
 			c.Close()
 			return nil, fmt.Errorf("control socket %s is served by another process", path)
-		case errors.Is(err, syscall.ECONNREFUSED):
+		case platform.IsConnRefused(err):
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return nil, err
 			}
@@ -62,7 +62,7 @@ func ListenControl(path string, store *Store, fingerprint string, log *slog.Logg
 	if err != nil {
 		return nil, fmt.Errorf("listen on control socket %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := platform.ChmodPrivate(path); err != nil {
 		ln.Close()
 		os.Remove(path)
 		return nil, err

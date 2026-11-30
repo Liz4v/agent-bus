@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -221,14 +222,17 @@ func TestLoadSecret(t *testing.T) {
 	if _, err := LoadSecret(writeSecret(t, "abc", 0o400)); err != nil {
 		t.Fatalf("0400: %v", err)
 	}
-	for name, p := range map[string]string{
-		"0640":       writeSecret(t, "abc", 0o640),
-		"0604":       writeSecret(t, "abc", 0o604),
+	refused := map[string]string{
 		"empty":      writeSecret(t, "", 0o600),
 		"whitespace": writeSecret(t, " \n\t", 0o600),
 		"missing":    filepath.Join(t.TempDir(), "nope"),
 		"directory":  t.TempDir(),
-	} {
+	}
+	if runtime.GOOS != "windows" { // no Unix mode bits there
+		refused["0640"] = writeSecret(t, "abc", 0o640)
+		refused["0604"] = writeSecret(t, "abc", 0o604)
+	}
+	for name, p := range refused {
 		s, err := LoadSecret(p)
 		if err == nil {
 			t.Errorf("%s: accepted", name)

@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Liz4v/agent-bus/internal/platform"
 )
 
 // DefaultPort is the broker port used when a URL names none.
@@ -113,7 +115,7 @@ func Load(dir, rawURL string) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return File{}, fmt.Errorf("%s has mode %o; it holds a credential and must not be readable by group or others (chmod 600)", path, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(path)

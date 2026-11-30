@@ -15,9 +15,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -50,7 +50,7 @@ type Env struct {
 	Stderr io.Writer
 
 	Getpid     func() int
-	ParentOf   func(pid int) (int, error) // /proc on Linux, sysctl on macOS by default
+	ParentOf   func(pid int) (int, error) // /proc on Linux, sysctl on macOS, a process snapshot on Windows
 	RuntimeDir string                     // $XDG_RUNTIME_DIR
 	TempDir    string
 	UID        int
@@ -205,7 +205,7 @@ func locate(env Env, in Input) (string, bool) {
 	if env.RuntimeDir != "" {
 		dirs = append(dirs, filepath.Join(env.RuntimeDir, "agent-bus"))
 	}
-	dirs = append(dirs, filepath.Join(env.TempDir, fmt.Sprintf("agent-bus-%d", env.UID)))
+	dirs = append(dirs, filepath.Join(env.TempDir, platform.TempDirName(env.UID)))
 	var trusted []string
 	for _, d := range dirs {
 		if checkDir(d, env.UID) == nil {
@@ -247,11 +247,10 @@ func checkDir(dir string, uid int) error {
 	if !fi.Mode().IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is not a real directory", dir)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
+	if !platform.OwnedBy(fi, uid) {
 		return fmt.Errorf("%s is not owned by uid %d", dir, uid)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return fmt.Errorf("%s has mode %o", dir, fi.Mode().Perm())
 	}
 	return nil

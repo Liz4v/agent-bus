@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,16 +21,21 @@ jobs:
         with:
           go-version-file: go.mod
       - name: gofmt
+        shell: bash
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: vet
         run: go vet ./...
       - name: test
+        # Windows support is new and was checked only under Wine, which has no
+        # AF_UNIX sockets: keep its test result advisory until it has passed
+        # on real Windows.
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         run: go test -race -cover ./...
       - name: cross-build
         if: matrix.os == 'ubuntu-latest'
         env:
           CGO_ENABLED: "0"
         run: |
-          for t in linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64; do
+          for t in linux/amd64 linux/arm64 linux/arm darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
             GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null ./cmd/agent-bus
           done

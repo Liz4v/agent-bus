@@ -16,9 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -69,11 +69,10 @@ func CheckSocketDir(dir string, uid int) error {
 	if !fi.Mode().IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is not a real directory", dir)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
+	if !platform.OwnedBy(fi, uid) {
 		return fmt.Errorf("%s is not owned by uid %d", dir, uid)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return fmt.Errorf("%s has mode %o; group and other access is not allowed", dir, fi.Mode().Perm())
 	}
 	return nil
@@ -90,7 +89,7 @@ func WakeDir(opt WakeOptions) string {
 	if opt.RuntimeDir != "" {
 		return filepath.Join(opt.RuntimeDir, "agent-bus")
 	}
-	return filepath.Join(opt.TempDir, fmt.Sprintf("agent-bus-%d", opt.UID))
+	return filepath.Join(opt.TempDir, platform.TempDirName(opt.UID))
 }
 
 func (o WakeOptions) withDefaults() WakeOptions {
@@ -148,7 +147,7 @@ func StartWake(m *Mirror, sess *Session, opt WakeOptions) (*Wake, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", w.sock, err)
 	}
-	if err := os.Chmod(w.sock, 0o600); err != nil {
+	if err := platform.ChmodPrivate(w.sock); err != nil {
 		ln.Close()
 		return nil, err
 	}
@@ -202,7 +201,7 @@ func startFixedWake(w *Wake) (*Wake, error) {
 	// default unlink-on-close would free the path before that, and a
 	// successor's socket could then get the same inode number.
 	ln.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := platform.ChmodPrivate(path); err != nil {
 		ln.Close()
 		os.Remove(path)
 		lock.Close()
@@ -221,18 +220,18 @@ func startFixedWake(w *Wake) (*Wake, error) {
 // the shim that replaced it, and two successors cannot both reclaim a stale
 // socket.
 func lockFixedPath(path string, deadline time.Time, poll time.Duration) (*os.File, error) {
-	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	f, err := platform.OpenLockFile(path + ".lock")
 	if err != nil {
 		return nil, fmt.Errorf("open wake lock: %w", err)
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		ok, err := platform.TryLock(f)
+		if err != nil {
 			f.Close()
 			return nil, fmt.Errorf("lock %s.lock: %w", path, err)
+		}
+		if ok {
+			return f, nil
 		}
 		if !time.Now().Before(deadline) {
 			f.Close()
@@ -259,7 +258,7 @@ func claimFixedPath(path string, opt WakeOptions, deadline time.Time) error {
 		if fi.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("%s exists and is not a socket", path)
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != opt.UID {
+		if !platform.OwnedBy(fi, opt.UID) {
 			return fmt.Errorf("%s is not owned by uid %d", path, opt.UID)
 		}
 		c, err := net.DialTimeout("unix", path, time.Second)
@@ -270,7 +269,7 @@ func claimFixedPath(path string, opt WakeOptions, deadline time.Time) error {
 				return fmt.Errorf("%s is served by another shim", path)
 			}
 			time.Sleep(opt.HandoverPoll)
-		case errors.Is(err, syscall.ECONNREFUSED):
+		case platform.IsConnRefused(err):
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}

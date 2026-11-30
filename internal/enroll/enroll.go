@@ -17,6 +17,7 @@ import (
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
 	"github.com/Liz4v/agent-bus/internal/client"
 	"github.com/Liz4v/agent-bus/internal/protocol"
+	"github.com/mattn/go-isatty"
 )
 
 // ErrDeclined is returned when the human declines a confirmation.
@@ -52,20 +53,24 @@ func DefaultEnv() (*Env, error) {
 }
 
 // IsTTYReader reports whether r is a terminal: an *os.File that is a
-// character device.
+// character device, or on Windows a Cygwin/MSYS pty (Git Bash's mintty),
+// which Go sees as a named pipe.
 func IsTTYReader(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {
 		return false
 	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return isTerminal(f)
 }
 
-// StdinIsTTY reports whether os.Stdin is a character device (a terminal).
-func StdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+// StdinIsTTY reports whether os.Stdin is a terminal (see IsTTYReader).
+func StdinIsTTY() bool { return isTerminal(os.Stdin) }
+
+func isTerminal(f *os.File) bool {
+	if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		return true
+	}
+	return isatty.IsCygwinTerminal(f.Fd()) // always false outside Windows
 }
 
 func (e *Env) probe(ctx context.Context, url string) (string, error) {

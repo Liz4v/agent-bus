@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -139,10 +140,12 @@ func TestFixedSocketRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
-		"regular file":    reg,
-		"relative":        "rel/w.sock",
-		"too long":        filepath.Join(dir, strings.Repeat("a", 120), "w.sock"),
-		"bad parent mode": filepath.Join(open, "w.sock"),
+		"regular file": reg,
+		"relative":     "rel/w.sock",
+		"too long":     filepath.Join(dir, strings.Repeat("a", 120), "w.sock"),
+	}
+	if runtime.GOOS != "windows" { // no Unix mode bits there
+		cases["bad parent mode"] = filepath.Join(open, "w.sock")
 	}
 	for name, p := range cases {
 		if _, err := startFixed(t, p, fastHandover); err == nil {
@@ -155,8 +158,8 @@ func TestFixedSocketRefusals(t *testing.T) {
 }
 
 func TestFixedSocketOtherDialErrorRefusesWithoutRemoving(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores socket permissions")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("root, and Windows, ignore socket mode bits")
 	}
 	path := filepath.Join(shortTempDir(t), "w.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})

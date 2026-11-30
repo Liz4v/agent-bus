@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,7 +179,7 @@ func TestRegisterWritesCredentialAt0600(t *testing.T) {
 	}
 	rel, _ := brokerfile.PathFor(f.url)
 	path := filepath.Join(f.dir, rel)
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", fi, err)
 	}
 	if !strings.Contains(f.out.String(), "waiting for the hostmaster") {
@@ -313,6 +314,9 @@ func TestStatusWithoutSetup(t *testing.T) {
 }
 
 func TestUnwritableConfigDirFailsBeforeAnyRequest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("root can write anywhere")
 	}

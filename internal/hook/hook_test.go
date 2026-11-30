@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,9 @@ func TestAncestryFallback(t *testing.T) {
 }
 
 func TestAncestryIgnoresUntrustedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	sock := statusServer(t, unread)
 	if r := execHook(t, `{}`, ancestry(t, sock, 0o777, "ppid-300")); r.stdout != "" {
 		t.Fatalf("mode 0777 directory trusted: %+v", r)

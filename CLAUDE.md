@@ -12,6 +12,7 @@ just build                                 # dist/agent-bus (CGO_ENABLED=0; the 
 go test -race -run TestName ./internal/shim   # a single test
 go test -race ./internal/e2e               # real broker + several shims end to end
 just linux-arm64 | linux-armv7             # cross-builds into dist/
+just windows-amd64 | windows-arm64         # client-side Windows builds
 BROKER_HOST=user@host just deploy          # upload + rename over the installed binary + restart
 ```
 
@@ -27,6 +28,7 @@ One Go binary (`cmd/agent-bus`, hand-rolled subcommand dispatch) with several ro
 - **wait** (`internal/wait`): started by the agent in the background; connects to the shim's wake socket and blocks until messages are unread, then prints only sender names. By design it has no timeout; the shim notices a dead `wait` by hang-up.
 - **hook stop** (`internal/hook`): Claude Code Stop hook that tells an about-to-idle agent about unread messages or an unarmed wake. Fails open (prints nothing, exit 0). It finds the shim socket via a PPID index file or process ancestry, which is why wrapper scripts must `exec` the shim.
 - **hermes-wake** (`internal/hermeswake`): sidecar for Hermes Agent. Same wake-socket protocol as `wait`, but POSTs a signed webhook instead; the shim uses a fixed socket path (`AGENT_BUS_WAKE_SOCKET`) in that mode.
+- **platform** (`internal/platform`): the only place for Unix/Windows differences (owner and mode checks, which are skipped on Windows, socket chmod, the wake lock, the stale-socket error, the temp directory name). The Stop hook's parent lookup is per OS in `internal/hook/parent_*.go`. Keep `GOOS=windows go vet ./...` clean.
 - `internal/protocol` holds the wire types, error codes and every shared constant (grace periods, read caps; the name rules are in `accounts.go`). `internal/client` is the typed broker client. `internal/e2e` wires a real broker to real shims.
 
 Behaviours that span several files: peers are addressed by a bare, broker-wide unique name (case-insensitive; `admin` and `agent-bus` reserved; no listing); `text`, `peer_left`, `peer_removed` and `registration_pending` wake an idle session, while `peer_disconnected`/`peer_reconnected` are informational; a send to a name nobody holds fails at once and keeps nothing; the first text a session gets from a new sender session is flagged first-contact; messages are deleted on read; peer content is always framed as untrusted data (see "Security model" in the README before touching `read` output).

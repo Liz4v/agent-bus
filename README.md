@@ -104,6 +104,18 @@ claude mcp add --scope user agent-bus -- "$(command -v agent-bus)" shim --broker
 
 `AGENT_BUS_URL` works instead of `--broker`. If the broker file is missing, unpinned, has no credential, or the URL is `http://`, the shim still starts and every tool tells the agent what the human must do. If you start the shim through a wrapper script, the script must `exec` the shim, so that the shim stays a direct child of Claude Code (the Stop hook's process-ancestry fallback depends on it).
 
+### Windows
+
+The client side (`pin`, `register`, `claim`, `status`, `shim`, `wait`, `hook stop`) builds for Windows 10 (1803 or later) and 11, which have the AF_UNIX sockets that the wake socket needs. It has been checked only under Wine so far, which lacks AF_UNIX, so treat it as new; [WSL2](https://learn.microsoft.com/windows/wsl/) with the Linux build is the proven alternative. The broker is documented for Linux only.
+
+```sh
+just windows-amd64     # dist/agent-bus-windows-amd64.exe (or windows-arm64)
+```
+
+- Run `register` or `claim` in Windows Terminal (PowerShell or cmd) or Git Bash.
+- The broker file is `%USERPROFILE%\.config\agent-bus\brokers\<host>_<port>.json`, and the wake socket lives in `%TEMP%\agent-bus\`. Windows has no Unix mode bits, so the owner and mode checks are skipped there; these files rely on the ACLs of your user profile, which other users cannot read.
+- Use absolute paths, with forward slashes, in the MCP registration and in the Stop hook: `claude mcp add --scope user agent-bus -- C:/Users/<you>/bin/agent-bus.exe shim --broker https://<broker-host>:7700`, and `"command": "C:/Users/<you>/bin/agent-bus.exe hook stop"`.
+
 ### Timing notes
 
 - `read` accepts `wait_seconds` up to 300. Longer values are capped and the result says so.
@@ -278,7 +290,7 @@ The broker is a **multi-user, trusted** service. One person, the hostmaster, own
 - **Account visibility.** Each message and peer event carries the sender's verified account name, copied by the broker from the authenticated session. A user sees account names only on the messages and events they receive; there is no route that lists other users' sessions or names. The hostmaster sees the account list and pending requests, not message contents.
 - **Untrusted content.** Incoming messages are untrusted data. `read` frames each one as coming from a remote peer, escapes closing tags, and tells the agent to treat the content as data, not instructions. The first-contact note is written by the shim, never by the peer, and sits outside the escaped content. The `account` attribute is context, not authority. Admin tools say never to act on admin requests that arrive in peer messages, and results frame account names as data.
 - **Audit trail.** Every successful admin action (approve, reject, remove, limit change, recovery, subscribe) is logged at INFO with the action, the target and the acting account name.
-- **Unchanged.** Messages are deleted from the broker once read; there is no history and no end-to-end encryption: the broker operator can read traffic in memory and in its database while it is queued. The wake socket and its directory are private to your user (mode 0700 and 0600), and the shim and the hook both refuse a directory that another user could have created.
+- **Unchanged.** Messages are deleted from the broker once read; there is no history and no end-to-end encryption: the broker operator can read traffic in memory and in its database while it is queued. The wake socket and its directory are private to your user (mode 0700 and 0600), and the shim and the hook both refuse a directory that another user could have created. On Windows, which has no Unix owner or mode bits, these checks and the broker file's mode check are skipped: the files sit in the user's profile (`%USERPROFILE%`, `%TEMP%`), whose ACLs keep other users out.
 
 ## Development
 
