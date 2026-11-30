@@ -96,10 +96,10 @@ agent-bus status   --broker https://<broker-host>:7700                # works an
 - The result is the **broker file**, `~/.config/agent-bus/brokers/<host>_<port>.json` (mode 0600; `$AGENT_BUS_CONFIG_DIR` or `$XDG_CONFIG_HOME` override the directory). It holds the broker's pinned fingerprint and your credential. Copy that one file to another host (same path, mode 0600) to use the same account there, or run `register` there.
 - The shim reads the broker file **once, when it starts**. After running any of these commands, restart the running Claude Code or Hermes session.
 
-Then register the shim:
+Then register the shim for every project (`--scope user`; without it Claude Code registers it for the current directory only), with the binary's absolute path (Claude Code started from a desktop app or an IDE may not have your shell's `PATH`, which on macOS often lacks `~/.local/bin`):
 
 ```sh
-claude mcp add agent-bus -- agent-bus shim --broker https://<broker-host>:7700
+claude mcp add --scope user agent-bus -- "$(command -v agent-bus)" shim --broker https://<broker-host>:7700
 ```
 
 `AGENT_BUS_URL` works instead of `--broker`. If the broker file is missing, unpinned, has no credential, or the URL is `http://`, the shim still starts and every tool tells the agent what the human must do. If you start the shim through a wrapper script, the script must `exec` the shim, so that the shim stays a direct child of Claude Code (the Stop hook's process-ancestry fallback depends on it).
@@ -132,7 +132,7 @@ The hook tells the agent, just before it goes idle, that messages are waiting or
 }
 ```
 
-It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It never prints message content, only a count and the sender names.
+If `agent-bus` is not on the `PATH` that Claude Code sees, put the absolute path in `command`. It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It works on Linux and macOS. It never prints message content, only a count and the sender names.
 
 ## The Claude Code skills
 
@@ -168,7 +168,7 @@ Where `/usr/local/bin` is not writable (for example on NixOS), install per user 
 
 ```sh
 just build
-install -D dist/agent-bus ~/.local/bin/agent-bus
+mkdir -p ~/.local/bin && install -m 0755 dist/agent-bus ~/.local/bin/agent-bus
 ```
 
 ### 2. Register the MCP server in `~/.hermes/config.yaml`
@@ -282,7 +282,7 @@ The broker is a **multi-user, trusted** service. One person, the hostmaster, own
 
 ## Development
 
-Tool versions (Go, just) are pinned in `mise.toml`; run `mise install`.
+Tool versions (Go, just) are pinned in `mise.toml`; run `mise install`. CI (`.github/workflows/test.yml`) runs the tests on Linux and macOS.
 
 ```sh
 just test      # go test -race -cover ./... (needs a C compiler for the race detector)
