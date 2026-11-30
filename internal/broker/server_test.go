@@ -609,7 +609,8 @@ func TestLoggingNeverHoldsCredentialsAndLabelsThemCred(t *testing.T) {
 	e.do(cred, "POST", "/v1/sessions", struct{}{})
 	e.do(cred, "GET", "/v1/account", nil)
 	tok := e.session()
-	e.do(tok, "POST", "/v1/sync", protocol.SyncRequest{})
+	e.do(tok, "POST", "/v1/name", protocol.ClaimNameRequest{Name: "logcheck"})
+	e.do(tok, "POST", "/v1/sync", protocol.SyncRequest{}) // a 200 sync logs at DEBUG only
 	e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "someone", ClaimCode: "ABCDE-FGHIJ-KLMNO-PQRST"})
 	logs := e.logs.String()
 	for _, sec := range []string{cred, tok, "ABCDE-FGHIJ-KLMNO-PQRST"} {
@@ -619,6 +620,9 @@ func TestLoggingNeverHoldsCredentialsAndLabelsThemCred(t *testing.T) {
 	}
 	if !strings.Contains(logs, "cred=") || !strings.Contains(logs, "session=") {
 		t.Fatalf("expected cred= and session= attributes:\n%s", logs)
+	}
+	if strings.Contains(logs, "path=/v1/sync") {
+		t.Fatalf("a successful sync was logged at INFO:\n%s", logs)
 	}
 	for _, line := range strings.Split(logs, "\n") {
 		if strings.Contains(line, "/v1/sessions") && strings.Contains(line, "session=") && !strings.Contains(line, "DELETE") {

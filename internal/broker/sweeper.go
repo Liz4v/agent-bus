@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -140,15 +142,23 @@ func (sw *Sweeper) Sweep(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// Keep going past a failing session: it must not stop the others' grace
+	// handling or the pending-registration expiry below.
+	var errs []error
 	for _, s := range all {
 		if err := sw.sweepSession(ctx, s.id, s.disc); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			errs = append(errs, fmt.Errorf("session %d: %w", s.id, err))
 		}
 	}
 	if err := sw.store.ExpirePending(ctx); err != nil {
-		return err
+		errs = append(errs, err)
+	} else if err := sw.store.PruneRetired(ctx); err != nil {
+		errs = append(errs, err)
 	}
-	return sw.store.PruneRetired(ctx)
+	return errors.Join(errs...)
 }
 
 func (sw *Sweeper) sweepSession(ctx context.Context, id int64, disc sql.NullInt64) error {

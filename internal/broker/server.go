@@ -85,7 +85,11 @@ func (s *Server) logging(next http.Handler) http.Handler {
 			}
 			attrs = append(attrs, key, secret.Short(tok))
 		}
-		s.log.Info("request", attrs...)
+		level := slog.LevelInfo
+		if r.URL.Path == "/v1/sync" && sw.status == http.StatusOK {
+			level = slog.LevelDebug // every session long-polls about every 20 s
+		}
+		s.log.Log(r.Context(), level, "request", attrs...)
 	})
 }
 
