@@ -50,7 +50,7 @@ type Env struct {
 	Stderr io.Writer
 
 	Getpid     func() int
-	ParentOf   func(pid int) (int, error) // reads /proc/<pid>/stat by default
+	ParentOf   func(pid int) (int, error) // /proc on Linux, sysctl on macOS by default
 	RuntimeDir string                     // $XDG_RUNTIME_DIR
 	TempDir    string
 	UID        int
@@ -62,7 +62,7 @@ func DefaultEnv() Env {
 	return Env{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Getpid:     os.Getpid,
-		ParentOf:   procParent,
+		ParentOf:   parentPID,
 		RuntimeDir: os.Getenv("XDG_RUNTIME_DIR"),
 		TempDir:    os.TempDir(),
 		UID:        os.Getuid(),
