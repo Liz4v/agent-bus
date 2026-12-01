@@ -53,7 +53,7 @@ type harness struct {
 	t        *testing.T
 	store    *broker.Store
 	url, pin string
-	hits     atomic.Int64 // requests that reached the broker handler
+	hits     sync.Map // Authorization header -> *atomic.Int64, requests that reached the broker handler
 	bossCred string
 
 	mu    sync.Mutex
@@ -72,7 +72,8 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, store: store, creds: map[string]string{}}
 	inner := broker.NewServer(store, broker.NewTracker(nil), quiet).Handler()
 	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.hits.Add(1)
+		n, _ := h.hits.LoadOrStore(r.Header.Get("Authorization"), new(atomic.Int64))
+		n.(*atomic.Int64).Add(1)
 		inner.ServeHTTP(w, r)
 	}))
 	h.url, h.pin = ts.URL, pin
@@ -532,9 +533,10 @@ func TestAccountsUnauthenticatedPendingAndPinned(t *testing.T) {
 	}
 	p.ok("claim_name", map[string]any{"name": "pendy"})
 
-	// A wrong pin is refused and no request reaches the broker.
-	before := h.hits.Load()
-	wrong, err := client.New(client.Config{BaseURL: h.url, Pin: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", Credential: h.bossCred})
+	// A wrong pin is refused and no request reaches the broker. Only requests
+	// with this client's own credential count: the shim above keeps syncing.
+	wrongCred := h.account("wrongpin")
+	wrong, err := client.New(client.Config{BaseURL: h.url, Pin: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", Credential: wrongCred})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,8 +545,8 @@ func TestAccountsUnauthenticatedPendingAndPinned(t *testing.T) {
 	if !isErr || !strings.Contains(text, "does not match the pinned") || !strings.Contains(text, h.pin) || !strings.Contains(text, "Do not run those commands yourself") {
 		t.Fatalf("wrong pin: %v %s", isErr, text)
 	}
-	if h.hits.Load() != before {
-		t.Fatalf("%d requests reached the broker through a wrong pin", h.hits.Load()-before)
+	if n, ok := h.hits.Load("Bearer " + wrongCred); ok {
+		t.Fatalf("%d requests reached the broker through a wrong pin", n.(*atomic.Int64).Load())
 	}
 }
 

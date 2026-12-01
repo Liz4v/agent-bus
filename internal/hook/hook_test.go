@@ -29,7 +29,12 @@ func shortDir(t *testing.T) string {
 // statusServer answers STATUS with raw (a JSON line) on a fresh socket.
 func statusServer(t *testing.T, raw string) string {
 	t.Helper()
-	path := filepath.Join(shortDir(t), "s.sock")
+	return statusServerAt(t, filepath.Join(shortDir(t), "s.sock"), raw)
+}
+
+// statusServerAt is statusServer on a given path.
+func statusServerAt(t *testing.T, path, raw string) string {
+	t.Helper()
 	ln, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +146,58 @@ func TestBackgroundTasksLocatorForms(t *testing.T) {
 		r := execHook(t, inputWithTasks(f), nil)
 		if ctx := r.context(t); !strings.Contains(ctx, "2 unread") {
 			t.Errorf("form %q not located: %+v", f, r)
+		}
+	}
+}
+
+// Windows keeps the wake socket under %TEMP%, inside the user's profile, and
+// profile names often hold a space (C:\Users\Jane Doe). CI runners have none,
+// so this test makes one.
+func TestSocketPathWithSpacesIsLocated(t *testing.T) {
+	for _, dirName := range []string{"a b", "it's a b"} {
+		dir := filepath.Join(shortDir(t), dirName)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sock := statusServerAt(t, filepath.Join(dir, "s.sock"), unread)
+		quoted := "'" + strings.ReplaceAll(sock, "'", `'\''`) + "'" // as the wake_command tool quotes it
+		forms := []string{
+			"/home/user/bin/agent-bus wait --socket " + quoted,
+			"'/opt/my tools/agent-bus.exe' wait --socket " + quoted + " &",
+			"agent-bus wait --socket=" + quoted,
+		}
+		if !strings.Contains(sock, "'") {
+			forms = append(forms,
+				`agent-bus wait --socket "`+sock+`" > /dev/null 2>&1 &`,
+				"agent-bus wait --socket "+strings.ReplaceAll(sock, " ", `\ `),
+			)
+		}
+		for _, f := range forms {
+			r := execHook(t, inputWithTasks(f), nil)
+			if ctx := r.context(t); !strings.Contains(ctx, "2 unread") {
+				t.Errorf("form %q not located: %+v", f, r)
+			}
+		}
+	}
+}
+
+func TestTaskSocket(t *testing.T) {
+	for cmd, want := range map[string]string{
+		`agent-bus wait --socket /a/s.sock`:                      "/a/s.sock",
+		`agent-bus wait --socket /a/s.sock;echo done`:            "/a/s.sock",
+		`agent-bus wait --socket '/a b/s.sock'`:                  "/a b/s.sock",
+		`agent-bus wait --socket '/it'\''s/s.sock'`:              "/it's/s.sock",
+		`agent-bus wait --socket "/a \"b\"/s.sock"`:              `/a "b"/s.sock`,
+		`agent-bus wait --socket /a\ b/s.sock`:                   "/a b/s.sock",
+		`agent-bus.exe wait --socket C:\Users\Jane\T\s.sock`:     `C:\Users\Jane\T\s.sock`,
+		`agent-bus.exe wait --socket "C:\Users\Jane Doe\s.sock"`: `C:\Users\Jane Doe\s.sock`,
+		`agent-bus wait --socket=`:                               "",
+		`agent-bus wait --socket ''`:                             "",
+		`agent-bus status`:                                       "",
+	} {
+		got, ok := taskSocket(cmd)
+		if got != want || ok != (want != "") {
+			t.Errorf("taskSocket(%q) = %q, %v; want %q", cmd, got, ok, want)
 		}
 	}
 }

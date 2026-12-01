@@ -1,0 +1,2 @@
+# gofmt requires LF; keep Windows checkouts from converting Go files to CRLF.
+*.go text eol=lf

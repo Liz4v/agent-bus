@@ -87,7 +87,13 @@ func TestStatusRoundTrips(t *testing.T) {
 }
 
 func TestConnectionRefusedAndMissingSocket(t *testing.T) {
-	dir := t.TempDir()
+	// Not t.TempDir(): under macOS's long $TMPDIR its path, which embeds the
+	// test name, exceeds the Unix socket path limit.
+	dir, err := os.MkdirTemp("", "hw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	if _, err := Status(context.Background(), filepath.Join(dir, "none.sock")); err == nil {
 		t.Fatal("missing socket gave no error")
 	}
