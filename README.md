@@ -46,6 +46,8 @@ The unit runs the broker as a dynamic unprivileged user, listening on `:7700` (a
 
 Flags: `--listen`, `--db`, `--key` (default `broker-key.pem` next to the database) and `--control` (default `control.sock` next to the database).
 
+Logs go to stderr (the journal under systemd) at level info. Set `AGENT_BUS_LOG` to `debug`, `info`, `warn` or `error` to change it; with systemd, `sudo systemctl edit agent-bus` and add `Environment=AGENT_BUS_LOG=debug` under `[Service]`. Each session syncs about every 20 seconds, so a successful sync is logged only at debug; that is the level to use when you need to see when a session was last alive. The shim and `hermes-wake` read the same variable.
+
 ### First start: claim the broker
 
 A new broker has no hostmaster. On start it logs a one-time **claim code** at WARN level (read it with `journalctl -u agent-bus`), valid until the broker restarts. It also logs the key fingerprint at every start. The claim code is the one secret the broker logs, so anyone who can read its journal before you claim can claim the broker: claim it promptly. A broker that already has a hostmaster logs no code.

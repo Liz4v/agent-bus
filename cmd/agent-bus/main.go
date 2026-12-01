@@ -48,6 +48,9 @@ commands:
               (shim side: shim --wake-socket <path>; both default to AGENT_BUS_WAKE_SOCKET)
   hook stop   Claude Code Stop hook (reads the hook JSON on stdin)
   version     print the version
+
+AGENT_BUS_LOG=debug|info|warn|error sets the log level of broker, shim and
+hermes-wake (default info; debug adds every successful broker sync).
 `
 
 func main() {
@@ -175,6 +178,23 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 	return 0
 }
 
+// newLogger writes text logs to stderr at the level named by level, the value
+// of AGENT_BUS_LOG: debug, info, warn or error (case-insensitive), info when
+// empty. An unknown value is reported and the level stays info, so a typo
+// never stops the broker or the shim.
+func newLogger(stderr io.Writer, level string) *slog.Logger {
+	var l slog.Level
+	bad := level != "" && l.UnmarshalText([]byte(level)) != nil
+	if bad {
+		l = slog.LevelInfo
+	}
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: l}))
+	if bad {
+		log.Warn("ignoring AGENT_BUS_LOG: use debug, info, warn or error", "value", level)
+	}
+	return log
+}
+
 func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("broker", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -185,7 +205,7 @@ func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
 	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control, Log: log}); err != nil {
 		fmt.Fprintf(stderr, "agent-bus broker: %v\n", err)
 		return 1
@@ -201,7 +221,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil)) // stdout belongs to MCP
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG")) // stdout belongs to MCP
 
 	// The broker file (pin and credential) is read once, here. If it is missing
 	// or unusable the shim still serves MCP so its tools can explain what a
@@ -281,7 +301,7 @@ func runHermesWake(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-bus hermes-wake: %v\n", err)
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
 	err = hermeswake.Run(ctx, hermeswake.Config{
 		Shim:     hermeswake.SocketShim{Path: *socket},
 		Notifier: &hermeswake.Poster{URL: *url, Secret: secret},
