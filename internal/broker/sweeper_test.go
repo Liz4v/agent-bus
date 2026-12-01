@@ -3,8 +3,10 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,6 +372,43 @@ func TestSweepExpiresPendingAndPrunesRetired(t *testing.T) {
 	}
 	if _, err := e.s.AccountByCredential(bg, p.Credential); err != ErrBadCredential {
 		t.Fatalf("pruned credential: %v", err)
+	}
+}
+
+func TestSweepContinuesPastAFailingSession(t *testing.T) {
+	e := newSweepEnv(t)
+	bad, ok1, ok2 := e.session(), e.session(), e.session()
+	// Make every update of the first session's row fail, so its sweepSession
+	// errors before the others are reached.
+	if _, err := e.s.db.Exec(fmt.Sprintf(`CREATE TRIGGER fail_one BEFORE UPDATE ON sessions
+		WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'injected failure'); END`, bad)); err != nil {
+		t.Fatal(err)
+	}
+	code, _, err := e.s.IssueClaim(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Register(bg, "boss", code); err != nil { // a broker takes registrations once claimed
+		t.Fatal(err)
+	}
+	if _, err := e.s.Register(bg, "waiting", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(protocol.PendingExpiry + time.Second) // past DisconnectAfter too
+	err = e.sw.Sweep(bg)
+	if err == nil || !strings.Contains(err.Error(), "injected failure") || !strings.Contains(err.Error(), fmt.Sprintf("session %d", bad)) {
+		t.Fatalf("Sweep error = %v, want the failing session's error", err)
+	}
+	if e.disconnected(bad) {
+		t.Fatal("setup: the failing session was updated")
+	}
+	if !e.disconnected(ok1) || !e.disconnected(ok2) {
+		t.Fatal("sessions after the failing one were not swept")
+	}
+	var n int
+	e.s.db.QueryRow("SELECT COUNT(*) FROM accounts WHERE status = 'pending'").Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d pending registrations survived a sweep with a failing session", n)
 	}
 }
 
