@@ -17,9 +17,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      # The toolchain pinned in mise.toml, the same one used in development
+      # (go.mod only states the minimum Go version).
+      - uses: jdx/mise-action@v5
       - name: gofmt
         shell: bash
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
