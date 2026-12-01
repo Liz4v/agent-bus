@@ -88,7 +88,59 @@ func procParent(pid int) (int, error) {
 	return strconv.Atoi(f[1])
 }
 
-var taskSocketRE = regexp.MustCompile(`agent-bus\S*\s+wait\s+--socket[=\s]+['"]?([^'"\s]+)`)
+// taskSocketRE finds where the socket argument of an `agent-bus wait --socket`
+// command starts; taskSocket reads the argument itself.
+var taskSocketRE = regexp.MustCompile(`agent-bus\S*\s+wait\s+--socket(?:=|\s+)`)
+
+// taskSocket returns the socket path of a background task running `agent-bus
+// wait --socket <path>`. The path is read as one shell word, so a quoted path
+// with spaces (C:\Users\Jane Doe\..., or any path the wake_command tool
+// quoted) comes back whole.
+func taskSocket(cmd string) (string, bool) {
+	loc := taskSocketRE.FindStringIndex(cmd)
+	if loc == nil {
+		return "", false
+	}
+	w := shellWord(cmd[loc[1]:])
+	return w, w != ""
+}
+
+// shellWord reads the shell word at the start of s, up to unquoted whitespace
+// or a shell operator. It joins unquoted text, '...' parts (literal) and
+// "..." parts (where a backslash escapes only $ ` " and \), so the shim's
+// quoting, 'it'\”s', comes back as it's. Outside quotes a backslash escapes
+// only whitespace or a quote and is otherwise kept, so a Windows path typed
+// without quotes keeps its separators.
+func shellWord(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return b.String() + s[i+1:]
+			}
+			b.WriteString(s[i+1 : i+1+j])
+			i += 1 + j
+		case c == '"':
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\", s[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s) && strings.IndexByte(" \t'\"", s[i+1]) >= 0:
+			i++
+			b.WriteByte(s[i])
+		case strings.IndexByte(" \t\r\n;&|<>()", c) >= 0:
+			return b.String()
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
 
 // Run executes the hook and returns the process exit code, which is always 0.
 func Run(env Env) int {
@@ -183,8 +235,8 @@ func locate(env Env, in Input) (string, bool) {
 		if !t.running() || t.Command == "" {
 			continue
 		}
-		if m := taskSocketRE.FindStringSubmatch(t.Command); m != nil {
-			taskSockets = append(taskSockets, m[1])
+		if sock, ok := taskSocket(t.Command); ok {
+			taskSockets = append(taskSockets, sock)
 		}
 	}
 	has := func(sock string) bool {
