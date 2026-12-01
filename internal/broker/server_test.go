@@ -507,7 +507,7 @@ func freeAddr(t *testing.T) string {
 }
 
 func TestRunServesAndInitBeforeSweeper(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "run.db")
+	dbPath := filepath.Join(shortTempDir(t), "run.db") // the control socket goes next to it
 	// Seed a live (never disconnected) session, as after a broker restart.
 	seed, err := OpenStore(dbPath, nil, nil)
 	if err != nil {
@@ -568,7 +568,7 @@ func TestRunServesAndInitBeforeSweeper(t *testing.T) {
 func TestRunFailsOnBadListenAddress(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	defer ln.Close()
-	err := Run(bg, Config{Addr: ln.Addr().String(), DBPath: filepath.Join(t.TempDir(), "x.db"),
+	err := Run(bg, Config{Addr: ln.Addr().String(), DBPath: filepath.Join(shortTempDir(t), "x.db"),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err == nil {
 		t.Fatal("Run succeeded on an address already in use")
