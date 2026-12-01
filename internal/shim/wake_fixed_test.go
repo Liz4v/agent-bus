@@ -56,11 +56,11 @@ func TestFixedSocketFreshPathCreatesParent(t *testing.T) {
 		t.Fatalf("path %q index %q", w.Path(), w.IndexPath())
 	}
 	fi, err := os.Stat(filepath.Dir(path))
-	if err != nil || fi.Mode().Perm() != 0o700 {
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700) { // no Unix mode bits on Windows
 		t.Fatalf("parent: %v %v", fi, err)
 	}
 	si, err := os.Stat(path)
-	if err != nil || si.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && si.Mode().Perm() != 0o600) {
 		t.Fatalf("socket: %v %v", si, err)
 	}
 	if r := statusOf(t, path); r.Count != 0 {

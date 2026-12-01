@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -684,7 +685,7 @@ func TestRunServesTLSOnlyWithControlSocketAndLogsOneClaimCode(t *testing.T) {
 		t.Fatal("broker did not start")
 	}
 	// Defaults sit next to the database; the key is private.
-	if fi, err := os.Stat(filepath.Join(dir, "broker-key.pem")); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(filepath.Join(dir, "broker-key.pem")); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) { // no Unix mode bits on Windows
 		t.Fatalf("key file: %v %v", fi, err)
 	}
 	// Plain HTTP is refused.

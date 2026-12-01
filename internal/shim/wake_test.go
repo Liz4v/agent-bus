@@ -3,7 +3,6 @@ package shim
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -311,6 +311,9 @@ func TestSessionWithATokenButNoNameGetsNoName(t *testing.T) {
 }
 
 func TestUntrustedSocketDirectoryRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	me := newMirrorEnv(t, fastCfg())
 	rt := shortTempDir(t)
 	dir := rt + "/agent-bus"
@@ -470,10 +473,10 @@ func TestWakeOptionsFromEnvHonoursXDGRuntimeDir(t *testing.T) {
 	if want := filepath.Join(rt, "agent-bus") + string(os.PathSeparator); !strings.HasPrefix(w.Path(), want) {
 		t.Fatalf("socket %q is not under %s", w.Path(), want)
 	}
-	// without it, the fallback is os.TempDir()/agent-bus-<uid>
+	// without it, the fallback is os.TempDir()/agent-bus-<uid> (agent-bus on Windows)
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	got := WakeDir(WakeOptionsFromEnv().withDefaults())
-	if want := filepath.Join(os.TempDir(), fmt.Sprintf("agent-bus-%d", os.Getuid())); got != want {
+	if want := filepath.Join(os.TempDir(), platform.TempDirName(os.Getuid())); got != want {
 		t.Fatalf("fallback dir %q, want %q", got, want)
 	}
 }
