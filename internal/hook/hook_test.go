@@ -161,10 +161,12 @@ func TestSocketPathWithSpacesIsLocated(t *testing.T) {
 		}
 		sock := statusServerAt(t, filepath.Join(dir, "s.sock"), unread)
 		quoted := "'" + strings.ReplaceAll(sock, "'", `'\''`) + "'" // as the wake_command tool quotes it
+		psQuoted := "'" + strings.ReplaceAll(sock, "'", "''") + "'" // its PowerShell form
 		forms := []string{
 			"/home/user/bin/agent-bus wait --socket " + quoted,
 			"'/opt/my tools/agent-bus.exe' wait --socket " + quoted + " &",
 			"agent-bus wait --socket=" + quoted,
+			"& 'C:\\Users\\O''Brien\\bin\\agent-bus.exe' wait --socket " + psQuoted,
 		}
 		if !strings.Contains(sock, "'") {
 			forms = append(forms,
@@ -195,9 +197,37 @@ func TestTaskSocket(t *testing.T) {
 		`agent-bus wait --socket ''`:                             "",
 		`agent-bus status`:                                       "",
 	} {
-		got, ok := taskSocket(cmd)
-		if got != want || ok != (want != "") {
-			t.Errorf("taskSocket(%q) = %q, %v; want %q", cmd, got, ok, want)
+		got := taskSockets(cmd)
+		if want == "" && len(got) != 0 || want != "" && (len(got) == 0 || got[0] != want) {
+			t.Errorf("taskSockets(%q) = %q; want %q first", cmd, got, want)
+		}
+	}
+	// The PowerShell reading comes second, and only when it differs.
+	cmd := `& 'C:\Users\O''Brien\agent-bus.exe' wait --socket 'C:\Users\O''Brien\T\s.sock'`
+	if got := taskSockets(cmd); len(got) != 2 || got[1] != `C:\Users\O'Brien\T\s.sock` {
+		t.Errorf("taskSockets(%q) = %q", cmd, got)
+	}
+	if got := taskSockets(`& 'C:\T\agent-bus.exe' wait --socket 'C:\T\s.sock'`); len(got) != 1 || got[0] != `C:\T\s.sock` {
+		t.Errorf("same word read twice: %q", got)
+	}
+}
+
+func TestPSWord(t *testing.T) {
+	for in, want := range map[string]string{
+		`C:\Users\Jane\T\s.sock`:             `C:\Users\Jane\T\s.sock`,
+		`C:\T\s.sock; echo done`:             `C:\T\s.sock`,
+		`'C:\Users\Jane Doe\s.sock'`:         `C:\Users\Jane Doe\s.sock`,
+		`'C:\Users\O''Brien\s.sock' 2>&1`:    `C:\Users\O'Brien\s.sock`,
+		"'C:\\Users\\O\u2019\u2019Brien\\s'": "C:\\Users\\O\u2019Brien\\s",
+		"'C:\\a\u2019 b\\s'":                 "C:\\a",
+		`"C:\Users\Jane Doe\s.sock"`:         `C:\Users\Jane Doe\s.sock`,
+		"\"C:\\a `\"b`\" \"\"c\"\"\\s\"":     `C:\a "b" "c"\s`,
+		"C:\\a` b\\s":                        `C:\a b\s`,
+		`'unterminated`:                      `unterminated`,
+		``:                                   ``,
+	} {
+		if got := psWord(in); got != want {
+			t.Errorf("psWord(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

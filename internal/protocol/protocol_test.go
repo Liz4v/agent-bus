@@ -72,3 +72,16 @@ func TestReservedName(t *testing.T) {
 		}
 	}
 }
+
+func TestIsPSSingleQuote(t *testing.T) {
+	for _, r := range "'‘’‚‛" {
+		if !IsPSSingleQuote(r) {
+			t.Errorf("%U is a PowerShell single quote", r)
+		}
+	}
+	for _, r := range "\"`a“”" {
+		if IsPSSingleQuote(r) {
+			t.Errorf("%U is not a PowerShell single quote", r)
+		}
+	}
+}

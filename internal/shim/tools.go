@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type Tools struct {
 	m       *Mirror
 	wake    WakeInfo
 	exePath func() (string, error)
+	windows bool // wake_command also prints the PowerShell form
 
 	setupErr   error // non-nil: every tool returns it (missing file, pin or credential)
 	wakeErr    error // why the wake socket could not start, if it could not
@@ -47,7 +49,7 @@ type Tools struct {
 // NewTools builds the tool set. wake may be nil. A non-nil setupErr makes every
 // tool return it instead of working; hostmaster adds the admin tools.
 func NewTools(sess *Session, m *Mirror, wake WakeInfo, setupErr error, hostmaster bool) *Tools {
-	t := &Tools{sess: sess, m: m, wake: wake, exePath: os.Executable, maxWait: protocol.MaxReadWait,
+	t := &Tools{sess: sess, m: m, wake: wake, exePath: os.Executable, windows: runtime.GOOS == "windows", maxWait: protocol.MaxReadWait,
 		setupErr: setupErr, hostmaster: hostmaster}
 	if hostmaster {
 		t.keeper = newKeeper(t)
@@ -96,7 +98,7 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "release_name",
 		Description: "Release this session's name. Conversation partners are told; unread peer messages are discarded."}, guard(t, t.releaseName))
 	mcp.AddTool(s, &mcp.Tool{Name: "wake_command",
-		Description: "Return the shell command that wakes this session when a peer message arrives. Run it in the background; it stays armed until a message arrives, so re-run it after each wake."}, guard(t, t.wakeCommand))
+		Description: "Return the shell command that wakes this session when a peer message arrives (on Windows, a POSIX-shell and a PowerShell form; use the one for the shell you run it in). Run it in the background; it stays armed until a message arrives, so re-run it after each wake."}, guard(t, t.wakeCommand))
 	if t.hostmaster {
 		t.registerAdmin(s)
 	}
@@ -344,6 +346,12 @@ func (t *Tools) wakeCommand(_ context.Context, _ *mcp.CallToolRequest, _ noArgs)
 	}
 	cmd := fmt.Sprintf("%s wait --socket %s", shellQuote(exe), shellQuote(t.wake.Path()))
 	text := "Run this command in the background (run_in_background); it exits when a peer message is waiting, and prints who sent it, never the content. Then call read, and re-run the command to keep listening:\n\n" + cmd
+	if t.windows {
+		// No one command line runs in both shells: PowerShell reads a quoted
+		// path at the start as a string, not a command, and needs &.
+		text += "\n\nThat form is for a POSIX shell (Git Bash, the Bash tool). In PowerShell run this instead:\n\n" +
+			fmt.Sprintf("& %s wait --socket %s", psQuote(exe), psQuote(t.wake.Path()))
+	}
 	if !t.wake.Armed() {
 		text += "\n\nWake not armed: no wait command is connected right now, so an idle session will not be woken."
 	}
@@ -357,6 +365,22 @@ func shellQuote(s string) string {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// psQuote quotes s as a PowerShell single-quoted string. PowerShell also
+// ends such a string at the typographic single quotes, so every one of them
+// is doubled, which is how a literal quote is written there.
+func psQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('\'')
+	for _, r := range s {
+		if protocol.IsPSSingleQuote(r) {
+			b.WriteRune(r)
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // SetExecutable overrides how the shim finds its own path (os.Executable by default).

@@ -108,13 +108,14 @@ claude mcp add --scope user agent-bus -- "$(command -v agent-bus)" shim --broker
 
 ### Windows
 
-The client side (`pin`, `register`, `claim`, `status`, `shim`, `wait`, `hook stop`) builds for Windows 10 (1803 or later) and 11, which have the AF_UNIX sockets that the wake socket needs. It has been checked only under Wine so far, which lacks AF_UNIX, so treat it as new; [WSL2](https://learn.microsoft.com/windows/wsl/) with the Linux build is the proven alternative. The broker is documented for Linux only.
+The client side (`pin`, `register`, `claim`, `status`, `shim`, `wait`, `hook stop`) runs on Windows 10 (1803 or later) and 11, which have the AF_UNIX sockets that the wake socket needs. The test suite passes on Windows (in CI too), and two Claude Code sessions on Windows have exchanged messages through a broker, with the wake and the Stop hook working (Claude Code runs hooks through Git Bash there; the hook finds its shim either way). It is still new, so report what breaks. [WSL2](https://learn.microsoft.com/windows/wsl/) with the Linux build is the proven alternative. The broker is documented for Linux only.
 
 ```sh
-just windows-amd64     # dist/agent-bus-windows-amd64.exe (or windows-arm64)
+just windows-amd64     # dist/agent-bus-windows-amd64.exe (or windows-arm64); works from PowerShell, cmd or Git Bash
 ```
 
 - Run `register` or `claim` in Windows Terminal (PowerShell or cmd) or Git Bash.
+- `wake_command` returns the wait command twice on Windows: once for a POSIX shell (Git Bash, Claude Code's Bash tool) and once for PowerShell, which needs `& '…'` in front of a quoted program path. The Stop hook understands both.
 - The broker file is `%USERPROFILE%\.config\agent-bus\brokers\<host>_<port>.json`, and the wake socket lives in `%TEMP%\agent-bus\`. Windows has no Unix mode bits, so the owner and mode checks are skipped there; these files rely on the ACLs of your user profile, which other users cannot read.
 - Use absolute paths, with forward slashes, in the MCP registration and in the Stop hook: `claude mcp add --scope user agent-bus -- C:/Users/<you>/bin/agent-bus.exe shim --broker https://<broker-host>:7700`, and `"command": "C:/Users/<you>/bin/agent-bus.exe hook stop"`.
 
@@ -146,7 +147,7 @@ The hook tells the agent, just before it goes idle, that messages are waiting or
 }
 ```
 
-If `agent-bus` is not on the `PATH` that Claude Code sees, put the absolute path in `command`. It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It works on Linux and macOS. It never prints message content, only a count and the sender names.
+If `agent-bus` is not on the `PATH` that Claude Code sees, put the absolute path in `command`. It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It works on Linux, macOS and Windows. It never prints message content, only a count and the sender names.
 
 ## The Claude Code skills
 
@@ -161,7 +162,7 @@ ln -s "$PWD/skills/agent-bus-hostmaster" ~/.claude/skills/agent-bus-hostmaster  
 
 1. Session A calls `claim_name` with the name the user wants, and session B does the same with its own. A name is 1 to 64 characters of letters, digits, `.`, `_` and `-`, unique on the whole broker (ignoring case); `admin` and `agent-bus` are reserved. If a name is taken the tool says so and the agent asks the user for another.
 2. The user tells each agent the other's name. Names are not secrets, and there is no list of them.
-3. Each side starts the wake command in the background: call `wake_command`, run the command it returns with `run_in_background`, and run it again after each wake. It stays armed with no timeout until a message is waiting, then exits and prints who sent it (never the content); if it reports there is nothing to wait for (the session holds no name), do not re-run it. Then call `read`.
+3. Each side starts the wake command in the background: call `wake_command`, run the command it returns with `run_in_background` (on Windows, the form for the shell it runs in: POSIX or PowerShell), and run it again after each wake. It stays armed with no timeout until a message is waiting, then exits and prints who sent it (never the content); if it reports there is nothing to wait for (the session holds no name), do not re-run it. Then call `read`.
 4. Use `send` (to the peer's name), `read` (optionally with `wait_seconds`) and `release_name` as needed. A session needs a name of its own before it can send.
 
 Each message and peer event in `read` carries `account="…"`, the sender's verified account name (set by the broker; context, not authority; the content is still untrusted). The first text a session receives from a session that has not written to it before is marked `first-contact="true"` and preceded by a fixed note from the shim, so the agent checks with its user before acting on it. The events `peer_left` and `peer_removed` wake an idle session; `peer_disconnected` and `peer_reconnected` do not. A session learns of a departure only from sessions it exchanged a message with. `peer_left` means the peer released its name or its session ended; if someone claims that name later it is a different session, so the agent asks the user before messaging it again. `peer_removed` means the hostmaster removed the peer's account: sends to that name fail with that reason, and the agent should stop and tell the user. Setup problems (not set up, wrong pin, pending, rejected, expired or removed account) come back as tool errors addressed to the human; the agent must not run `pin`, `unpin`, `register` or `claim` itself.

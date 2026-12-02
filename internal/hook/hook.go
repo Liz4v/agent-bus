@@ -92,17 +92,25 @@ func procParent(pid int) (int, error) {
 // command starts; taskSocket reads the argument itself.
 var taskSocketRE = regexp.MustCompile(`agent-bus\S*\s+wait\s+--socket(?:=|\s+)`)
 
-// taskSocket returns the socket path of a background task running `agent-bus
-// wait --socket <path>`. The path is read as one shell word, so a quoted path
-// with spaces (C:\Users\Jane Doe\..., or any path the wake_command tool
-// quoted) comes back whole.
-func taskSocket(cmd string) (string, bool) {
+// taskSockets returns the candidate socket paths of a background task running
+// `agent-bus wait --socket <path>`. The path is read as one shell word, so a
+// quoted path with spaces (C:\Users\Jane Doe\..., or any path the
+// wake_command tool quoted) comes back whole. The task may have run in a
+// POSIX shell or in PowerShell, which escape a quote inside a single-quoted
+// path differently, so the word is read both ways; the caller keeps the one
+// that is a live socket.
+func taskSockets(cmd string) []string {
 	loc := taskSocketRE.FindStringIndex(cmd)
 	if loc == nil {
-		return "", false
+		return nil
 	}
-	w := shellWord(cmd[loc[1]:])
-	return w, w != ""
+	var out []string
+	for _, w := range []string{shellWord(cmd[loc[1]:]), psWord(cmd[loc[1]:])} {
+		if w != "" && (len(out) == 0 || out[0] != w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // shellWord reads the shell word at the start of s, up to unquoted whitespace
@@ -137,6 +145,54 @@ func shellWord(s string) string {
 			return b.String()
 		default:
 			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// psWord reads the PowerShell word at the start of s, up to unquoted
+// whitespace or an operator. In '...' (any of PowerShell's single quotes, see
+// protocol.IsPSSingleQuote) a doubled quote is one literal quote; in "..." a
+// backtick escapes the next character and "" is one literal quote. Outside
+// quotes a backtick escapes the next character, and a backslash is an
+// ordinary character, as in every Windows path.
+func psWord(s string) string {
+	var b strings.Builder
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		switch {
+		case protocol.IsPSSingleQuote(c):
+			for i++; i < len(rs); i++ {
+				if protocol.IsPSSingleQuote(rs[i]) {
+					if i+1 < len(rs) && protocol.IsPSSingleQuote(rs[i+1]) {
+						i++
+					} else {
+						break
+					}
+				}
+				b.WriteRune(rs[i])
+			}
+		case c == '"':
+			for i++; i < len(rs); i++ {
+				if rs[i] == '`' && i+1 < len(rs) {
+					i++
+				} else if rs[i] == '"' {
+					if i+1 < len(rs) && rs[i+1] == '"' {
+						i++
+					} else {
+						break
+					}
+				}
+				b.WriteRune(rs[i])
+			}
+		case c == '`' && i+1 < len(rs):
+			i++
+			b.WriteRune(rs[i])
+		case strings.ContainsRune(" \t\r\n;&|<>()", c):
+			return b.String()
+		default:
+			b.WriteRune(c)
 		}
 	}
 	return b.String()
@@ -230,24 +286,22 @@ func alive(sock string) bool {
 // locate finds this session's wake socket (D8). The bool reports whether a
 // running `wait` task for that socket appears in background_tasks.
 func locate(env Env, in Input) (string, bool) {
-	var taskSockets []string
+	var found []string
 	for _, t := range in.BackgroundTasks {
 		if !t.running() || t.Command == "" {
 			continue
 		}
-		if sock, ok := taskSocket(t.Command); ok {
-			taskSockets = append(taskSockets, sock)
-		}
+		found = append(found, taskSockets(t.Command)...)
 	}
 	has := func(sock string) bool {
-		for _, s := range taskSockets {
+		for _, s := range found {
 			if s == sock {
 				return true
 			}
 		}
 		return false
 	}
-	for _, s := range taskSockets {
+	for _, s := range found {
 		if alive(s) {
 			return s, true
 		}

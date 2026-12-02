@@ -587,9 +587,13 @@ func (f fakeWake) Armed() bool  { return f.armed }
 func TestWakeCommandHappyPath(t *testing.T) {
 	tb := newTestBroker(t)
 	a := newShim(t, tb)
+	a.tools.windows = false // the same text on every OS; TestWakeCommandOnWindows has the rest
 	a.tools.wake = fakeWake{path: "/run/user/1000/agent-bus/abc.sock", armed: false}
 	a.tools.SetExecutable(func() (string, error) { return "/nix/store/x-agent-bus/bin/agent-bus", nil })
 	text := a.mustOK("wake_command", nil)
+	if strings.Contains(text, "PowerShell") {
+		t.Fatalf("PowerShell form outside Windows: %s", text)
+	}
 	want := "/nix/store/x-agent-bus/bin/agent-bus wait --socket /run/user/1000/agent-bus/abc.sock"
 	if !strings.Contains(text, "\n"+want) || !strings.Contains(text, "run_in_background") || !strings.Contains(text, "Wake not armed") {
 		t.Fatalf("not armed: %s", text)
@@ -618,6 +622,25 @@ func TestWakeCommandHappyPath(t *testing.T) {
 	}
 	if tb.totalHits() != 0 {
 		t.Fatal("wake_command contacted the broker")
+	}
+}
+
+// On Windows the agent may run the command in Git Bash or in PowerShell, and
+// no one command line works in both.
+func TestWakeCommandOnWindows(t *testing.T) {
+	tb := newTestBroker(t)
+	a := newShim(t, tb)
+	a.tools.windows = true
+	a.tools.wake = fakeWake{path: `C:\Users\Jane O'Brien\AppData\Local\Temp\agent-bus\abc.sock`, armed: true}
+	a.tools.SetExecutable(func() (string, error) { return `C:\Users\Jane O'Brien\bin\agent-bus.exe`, nil })
+	text := a.mustOK("wake_command", nil)
+	posix := `'C:\Users\Jane O'\''Brien\bin\agent-bus.exe' wait --socket 'C:\Users\Jane O'\''Brien\AppData\Local\Temp\agent-bus\abc.sock'`
+	ps := `& 'C:\Users\Jane O''Brien\bin\agent-bus.exe' wait --socket 'C:\Users\Jane O''Brien\AppData\Local\Temp\agent-bus\abc.sock'`
+	if !strings.Contains(text, "\n"+posix+"\n") || !strings.Contains(text, "In PowerShell") || !strings.HasSuffix(text, "\n"+ps) {
+		t.Fatalf("windows: %s", text)
+	}
+	if got := psQuote("a\u2019b'c"); got != "'a\u2019\u2019b''c'" {
+		t.Fatalf("psQuote = %s", got)
 	}
 }
 

@@ -146,6 +146,14 @@ const (
 	WakeCmdStatus = "STATUS"
 )
 
+// IsPSSingleQuote reports whether PowerShell treats r as a single quote: the
+// ASCII one and the three typographic ones (U+2018, U+2019, U+201A, U+201B).
+// The shim quotes the PowerShell wake command with it and the Stop hook reads
+// that command back with it, so both must agree.
+func IsPSSingleQuote(r rune) bool {
+	return r == '\'' || r == '‘' || r == '’' || r == '‚' || r == '‛'
+}
+
 // WAIT reply statuses.
 const (
 	WaitPending = "pending"
