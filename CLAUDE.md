@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Tools (Go, just) are pinned in `mise.toml`.
 
 ```sh
-just test                                  # go test -race -cover ./... (race detector needs cgo)
+just test                                  # go test -race -cover ./... (drops -race when cgo is off, e.g. no gcc on Windows)
 just build                                 # dist/agent-bus (CGO_ENABLED=0; the sqlite driver is pure Go)
 go test -race -run TestName ./internal/shim   # a single test
 go test -race ./internal/e2e               # real broker + several shims end to end
@@ -50,4 +50,5 @@ Also keep the tool descriptions in `internal/shim/tools.go` and the Hermes sidec
 
 ## Repo conventions
 
+- `justfile` recipe lines run in `sh` on Linux and macOS and in Windows PowerShell on Windows: keep every line valid in both (env via `[env(...)]`, no `VAR=x cmd`, no `mkdir -p`).
 - This repo is meant to be open source (Apache-2.0). Keep hostnames, personal paths and details of the author's own machines out of code, docs, tests and commit messages; use placeholders such as `broker-host`.

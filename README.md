@@ -296,11 +296,11 @@ The broker is a **multi-user, trusted** service. One person, the hostmaster, own
 
 ## Development
 
-Tool versions (Go, just) are pinned in `mise.toml`; run `mise install`. CI (`.github/workflows/test.yml`) runs the tests on Linux and macOS.
+Tool versions (Go, just) are pinned in `mise.toml`; run `mise install`. CI (`.github/workflows/test.yml`) runs the tests on Linux, macOS and Windows. The recipes run in `sh` on Linux and macOS and in Windows PowerShell on Windows, so Git Bash is not needed.
 
 ```sh
-just test      # go test -race -cover ./... (needs a C compiler for the race detector)
-just build     # dist/agent-bus
+just test      # go test -race -cover ./...; without a C compiler (cgo off) it says so and drops -race
+just build     # dist/agent-bus (dist/agent-bus.exe on Windows)
 ```
 
 ## License
