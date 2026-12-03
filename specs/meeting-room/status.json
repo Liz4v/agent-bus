@@ -10,6 +10,7 @@
     "Architect revision (2026-12-02): user answers applied: scope A (room + W2/W5), keep moderator and topic marks, close room at once, one room per session; Q4 changed to B: `replaced` token-hash table and 401 session_replaced give a replaced session a specific notice (R19). Plan approval and room-name access control still pending with the user.",
     "Architect revision (2026-12-02): user decided the room name is enough access control and easy-to-guess names are allowed; advice to use hard-to-guess names dropped. Plan approval still pending.",
     "Analyst (2026-12-03): Analyst.md + Delta.md written retroactively from Scenario.md and the handoff answers, approved by the user; they are now the approved input. Architect.md's input section updated to point at them. Confirmed non-goals: no hostmaster room tools, no room listing. Plan approved by the user (2026-12-03).",
-    "Critic round 1 (2026-12-03): 5B/9W/4N applied (3 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round."
+    "Critic round 1 (2026-12-03): 5B/9W/4N applied (3 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round.",
+    "Critic round 2 (2026-12-03): 1B/5W/10N applied, 1 decision open (D1 Hermes rejoin), verdict Blockers fixed, verify next round."
   ]
 }

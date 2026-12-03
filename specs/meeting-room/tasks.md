@@ -31,7 +31,7 @@
 ### Layer: Broker store
 - [ ] Step 3: Modify `internal/broker/store.go` and `internal/broker/sweeper.go` (Data Model, R9, R10, R12):
   - add `schemaV4` (including the `replaced` table, `room_attachments.kept`, and `ON DELETE CASCADE` on both seat foreign keys); make `migrate` stepwise to `user_version = 4`;
-  - add `ErrSessionReplaced` (401, `session_replaced`); `SessionByToken` checks `replaced` on a miss and returns it; add `Store.IsReplaced(ctx, token) bool` for `writeErr` (R19, B1);
+  - add `ErrSessionReplaced` (401, `session_replaced`); `SessionByToken` checks `replaced` on a miss and returns it; add `Store.IsReplaced(ctx, token) bool` for `writeErr` (R19, B1); both match only rows with `at > now - ReplacedKeep` (R19 Retention);
   - give `Tx` `afterCommit []func()` and `onRollback []func()`. `Store.update` runs `afterCommit` after a successful commit, and `onRollback` when `fn` fails **and** when `Commit` fails;
   - `enqueue` gains a `meta *protocol.RoomMeta` parameter, stored as JSON in `room_meta`; update the existing callers with `nil`;
   - `Sync`: select and decode `room_meta`, add its length to the row-size estimate, and fill `resp.Room` from the caller's seat (LEFT JOIN `seats`/`rooms`);
@@ -48,19 +48,20 @@
   - `LeaveRoom(ctx, session) (string, error)`, which also deletes the caller's unread room rows;
   - `Post(ctx, session, req) (int64, error)`;
   - the helpers:
-    - `tx.seat(session)`;
+    - `tx.seat(session)`: `ErrUnauthorized` when the session row is gone, `not_in_room` when it exists without a seat (R10);
     - `tx.roomView(roomID, caller, history)`;
-    - `tx.insertPost(roomID, account, req, attachmentID)`, with validation, the `to` check against members, topic copy onto `rooms`, the window prune, and fan-out with the per-recipient wake from R5;
+    - `tx.insertPost(roomID, account, req, attachmentID)`, with validation, the `to` check against members (self gives 400 `bad_request`, duplicates removed), topic copy onto `rooms`, the window prune, and fan-out with the per-recipient wake from R5;
     - `tx.leaveRoom(session, why)`, which sends the `room_left` rows (`event` = `why`) and closes the room when empty (queueing the removal of the room's attachment directory in `afterCommit`);
     - `tx.announce(roomID, except, kind, event, member, text)`, which sets `room_meta.event`;
+  - an oversize context field gives 413 `too_large` with a context-specific message (R3);
   - `JoinRoom` also returns the replaced session's ID (0 if none), for `tracker.Forget`;
   - INFO logs as in R17.
 
   Checkpoint A: `go build ./... && go test -race ./internal/broker` (the existing tests stay green).
 - [ ] Step 5: Create `internal/broker/attachments.go` (R12):
   - `receiveFile(r io.Reader, dir string, max int64) (tmpPath string, size int64, sha string, err error)`, with a 0700 directory and a 0600 file, and `too_large` above `max`;
-  - `Store.AttachPost(ctx, session, req, tmpPath, name, mediaType, size, sha)`: one transaction that inserts the attachment, renames into place, inserts the post through `insertPost`, and prunes to `RoomKeepAttachments` by setting `kept = 0` (the row stays as a tombstone), with file removal in `afterCommit` and removal of the temp or renamed file in `onRollback`; without `SetAttachments` it returns 503 `unavailable`;
-  - `Store.OpenAttachment(ctx, session, id) (protocol.Attachment, *os.File, error)`: no row, or a row in another room, gives `no_such_attachment`; a row in the caller's room with `kept = 0` gives `attachment_gone`;
+  - `Store.AttachPost(ctx, session, req, tmpPath, name, mediaType, size, sha)`: one transaction that inserts the attachment, creates `<dir>/<room_id>` (0700) if missing, renames into place, inserts the post through `insertPost`, and prunes to `RoomKeepAttachments` by setting `kept = 0` (the row stays as a tombstone), with file removal in `afterCommit` and removal of the temp or renamed file in `onRollback`; without `SetAttachments` it returns 503 `unavailable`;
+  - `Store.OpenAttachment(ctx, session, id) (protocol.Attachment, *os.File, error)`: no row, or a row in another room, gives `no_such_attachment`; a row in the caller's room with `kept = 0` gives `attachment_gone`, and so does a kept row whose file is missing at open time;
   - `Store.CleanAttachments(ctx)`: the startup cleanup from R12, in order: close rooms without seats, then remove `tmp/*`, directories of rooms that no longer exist, and files in existing rooms' directories that are not the id of a `kept = 1` row of that room;
   - `sanitizeMediaType` and `validAttachmentName` (UTF-8, no control characters, 1 to `MaxAttachmentName` bytes).
 
@@ -79,7 +80,7 @@
   - **takeover:**
     - S2 of the same account takes the seat;
     - S1 is deleted, and `SessionByToken` with S1's token gives `ErrSessionReplaced` (an unknown token still gives `ErrUnauthorized`);
-    - `replaced` rows older than `ReplacedKeep` are pruned by the next takeover;
+    - `replaced` rows older than `ReplacedKeep` are pruned by the next takeover, and an older row that is still present no longer matches (`ErrUnauthorized`);
     - removing the account cascades its `replaced` rows;
     - S1's 1-to-1 partner gets `peer_left`;
     - the others get one `room_joined` with "rejoined" and no `room_left`;
@@ -88,12 +89,12 @@
   - **post:**
     - the wake matrix: `quiet`, `normal` and `all` against a mention, a moderator mark, a topic, a request to the room, a request with `to`, `answer` and `info`;
     - the poster gets no copy;
-    - `not_member` and self in `to`;
+    - `not_member`, self in `to` (`bad_request`), and a repeated name in `to` that counts once (one inbox row, woken once);
     - topic only with `info`;
     - the pointer limits;
     - `empty` and `too_large`;
   - **window:** the 21st post drops the first; the topic survives its post rolling off; a new topic replaces it;
-  - **update:** level and context changes each send one `room_member` row; no row when nothing changed;
+  - **update:** level and context changes each send one `room_member` row; no row when nothing changed; a `quiet` member with queued non-waking posts switches to `all` and those rows keep `wake` false;
   - **leave:** `room_left` reasons (`room_meta.event` and text) for leave, clean exit, reap (through `Sweep` with a fake clock) and account removal; these four tests are the guard that every delete path goes through `leaveRoom`, now that the seat foreign keys cascade; the last leave closes the room (the tables are empty); the leaver's unread room rows are deleted;
   - **rollback:** a raw `DELETE FROM sessions` of a seated session (what an older broker does) succeeds and drops the seat; `CleanAttachments` then closes the room if it has no seat left;
   - **release:** `ReleaseName` keeps room rows;
@@ -130,7 +131,7 @@
   - `writeErr`: when the error is `ErrUnauthorized` and `store.IsReplaced` holds the request's bearer token, write `ErrSessionReplaced` instead (R19, B1).
 
   Done: `go build ./...`.
-- [ ] Step 11: Modify `cmd/agent-bus/main.go`: the broker flags `--attachments` (default empty, meaning next to the DB) and `--max-attachment` (bytes, default 50 MiB; refuse values below 1). Add a case to `cmd/agent-bus/main_test.go` if broker flag parsing is tested there. Done: `go test -race ./cmd/agent-bus`.
+- [ ] Step 11: Modify `cmd/agent-bus/main.go`: the broker flags `--attachments` (default empty, meaning next to the DB) and `--max-attachment` (bytes, default 50 MiB; refuse values below 1), and the `broker` line of the usage text. Add a case to `cmd/agent-bus/main_test.go` if broker flag parsing is tested there. Done: `go test -race ./cmd/agent-bus`.
 - [ ] Step 12: Create `internal/broker/server_rooms_test.go`:
   - every route's status codes and error codes, including 401 without a token, and 401 `session_replaced` for a replaced session's token on `/v1/sync` and `/v1/messages`;
   - a long-poll `/v1/sync` that is open on S1 while S2 takes over its seat answers 401 `session_replaced`, not `unauthorized` (B1);
@@ -171,6 +172,7 @@
     - `DiscardPeerRows` keeps rows with `Room != nil`;
     - a new `DiscardRoomRows()` that, like `DiscardPeerRows`, advances the discard epoch and kicks the loop;
     - `DropReport.Room`, and `HadState` is also true when the mirror held a room;
+  - in the session, `accountGoneNotice` adds the released room seat when the mirror held a room (R15);
   - in the session, `replacedPending`: set by a replaced drop, cleared by `TakeNotice`, read by `room_join` (R19, B3);
   - `withSession` gains the option not to retry after a `session_replaced` 401 (used by `room_join` only);
   - in the session: `dropNotice` uses the R15 wording, with and without a room.
@@ -178,7 +180,9 @@
   Update the tests in `mirror_test.go`, `session_test.go`, `tools_test.go` and `admin_test.go` whose expected text or calls change. Add session tests:
   - a `session_replaced` 401 gives the replaced notice, naming the room, without a `GET /v1/account`;
   - a plain 401 keeps today's behaviour;
-  - a session that sat in a room with no name and no unread rows gets the expiry notice naming the room.
+  - a session that sat in a room with no name and no unread rows gets the expiry notice naming the room;
+  - `DiscardPeerRows` keeps rows with a non-nil `Room` (mirror test);
+  - an account-removed drop of a seated session names the room.
 
   Done: `go test -race ./internal/shim`.
 - [ ] Step 16: Create `internal/shim/roomtext.go` and modify `internal/shim/text.go` (R14):
@@ -204,16 +208,16 @@
   - `room_join` uses `withSession` without the retry after `session_replaced`, refuses to join while `replacedPending` is set (it returns the notice and "Not joined. Call room_join again only if the user asks you to."), and calls `Refresh` after success (R19, B3);
   - every other room tool, on a 401, calls `DropAfter401(ctx, tok, err)` and fails with "You are not in a room; call room_join first" (the notice is prepended);
   - a non-JSON 404/405 gives the rooms wording of the too-old message ("does not support meeting rooms"), not the names wording;
-  - the context merge for `room_update`;
+  - the context merge for `room_update`, also used by a `room_join` for the room the mirror already shows (sent as an update: an omitted `wake` keeps the level, omitted context fields stay; R8, R14);
   - `room_leave` calls `DiscardRoomRows` then `Refresh`;
   - `room_fetch`:
     - the default directory under `os.UserCacheDir()` (0700), with the room component sanitised like the name (`.` and `..` are valid room names);
     - the sanitised name;
     - a repeat fetch to the default path whose existing file has the expected size and SHA-256 returns that path without downloading;
-    - an exclusive create through a temp file and a rename, mode 0600;
+    - a temp file (0600) in the destination's directory, published with `os.Link` (fails on an existing name; never `os.Rename`), then the temp removed;
     - SHA-256 and size checks, deleting the file on a mismatch;
     - the result gives the path and size only;
-  - `room_post` with `attach`: `os.Stat` must show a regular file; the base name goes in the `file` part's `filename` and the media type, from `mime.TypeByExtension`, in its `Content-Type`;
+  - `room_post` with `attach`: `os.Stat` must show a regular file; the base name goes in the `file` part's `filename` and the media type, from `mime.TypeByExtension` with parameters stripped by `mime.ParseMediaType`, in its `Content-Type`;
   - in `tools.go`: `Register` adds the room tools; the `Tools` doc says eleven tools; the `release_name` description adds "your room seat is kept".
 
   Done: `go build ./...`.
@@ -222,7 +226,9 @@
     - join, post, info with history, update, leave;
     - errors before join;
     - `in_room`;
-    - `room_fetch` to the default and to an explicit `dest`, refusing an existing `dest`; a repeat default fetch returns the same path; a room named `..` stays under the cache directory;
+    - `room_fetch` to the default and to an explicit `dest`, refusing an existing `dest` and leaving its content unchanged (also when the file appears after the download started, through a test hook before the publish); a repeat default fetch returns the same path; a room named `..` stays under the cache directory;
+    - a second `room_join` of the same room with only `room` keeps a `quiet` level and the stored context;
+    - a `.txt` attachment arrives with media type `text/plain`;
     - a replaced session: the next `room_join` returns the replaced notice and does not join (the other session keeps the seat); a second `room_join` joins;
     - `room_post` on a replaced token shows the replaced notice;
     - the SHA-256 mismatch path, with a fake server;
@@ -261,6 +267,7 @@
 
 ### Layer: Docs
 - [ ] Step 23: Modify `skills/agent-bus/SKILL.md` (R16, the CLAUDE.md check):
+  - the frontmatter `description` also triggers on meeting rooms (joining or creating a room, posting, a room wake), so the skill loads for them;
   - the tool list gains the six room tools;
   - a new "Meeting rooms" workflow section;
   - wake levels and post kinds, the reply rule (Q9), the request rule (W2), drift (Q3), topic, attachments and pointers, restart and rejoin;
@@ -282,7 +289,9 @@
   - "The agent workflow": a "Meeting rooms" subsection with the tools, wake levels, kinds, window and takeover (the old session ends with a `session_replaced` notice, remembered for 24 h; a lone member's clean exit closes the room);
   - Security model: the `replaced` table holds only token hashes;
   - a new "Before a meeting" checklist (W5): the same agent-bus version everywhere, accounts `active` (`agent-bus status`), one broker URL, the broker host stays up, an agreed room name;
-  - Hermes standing instruction: rejoin the room after a gateway restart;
+  - Hermes standing instruction: rejoin the room after a gateway restart (wording subject to critic round 2 decision D1);
+  - Hermes webhook `--prompt` (step 4 of the Hermes section): it also covers room rows: reply in the room with `room_post` only under the reply rule (a post naming the user's account, or a `request` to the room), never with `send`; never answer a `request` without the user's decision, which a wake turn does not have, so leave it for the user; `{from}` may show `account@room`;
+  - Hermes "Limits": `hermes chat`, `hermes mcp test` and delegated children use the same account, so one of them that calls `room_join` for the gateway's room takes the seat and ends the gateway's session (its name and unread messages go);
   - Security model:
     - room names are the only access control: any approved account that knows a room's name can join it and read its last 20 posts and kept attachments (a plain statement, with no advice on choosing names);
     - the member list is visible to members only;
@@ -291,6 +300,8 @@
     - the shim uploads any file the agent names, so the skill forbids unapproved attachments.
 - [ ] Step 26: Modify `CLAUDE.md`:
   - Architecture: the room tables and files, eleven tools, the attachments directory, `protocol.Wakes`;
+  - "Behaviours that span several files": a room post wakes per the recipient's level, room events never wake, and room content is framed as untrusted;
+  - the "Important check" `wait` line: it exits on pending messages or when the session holds no name and sits in no room;
   - the "Important check" list gains the room constants in `internal/protocol/rooms.go` and the room tool descriptions in `internal/shim/room.go`.
 
 ### Layer: Verification

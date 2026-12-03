@@ -2,6 +2,60 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 2 — 2026-12-03
+
+**Summary:** Round 1's five blockers hold up against the code: `writeErr` is the one place every session route's `ErrUnauthorized` passes through (`auth`, `Store.Sync`'s second pass), the seat cascades keep the previous broker's `deleteSession`/`deleteAccount` working, the tombstones make `attachment_gone` reachable, `RoomMeta.event` gives the shim its fixed sentences, and `room_join`'s no-retry path stops the ping-pong. All `deleteSession` callers (`DeleteSelf`, the sweeper reap, `deleteAccount` for removal, recovery and expiry) run inside `Store.update`, so `afterCommit`/`onRollback` cover them, and no code deletes sessions any other way. This round found one blocker: `room_fetch`'s "temp file and a rename" replaces an existing file on Unix, which breaks the Analyst rule that a download never overwrites a local file. The warnings are a same-room `room_join` that would reset a `quiet` member to `normal` and wipe its context, the Hermes integration (the webhook prompt tells a woken agent to answer with `send`, and another Hermes process with the same config would take the gateway's seat), the skill's trigger description, which does not mention rooms, and Analyst edge cases with no test. The notes are small contract gaps. Correctness, data integrity and security otherwise: none found beyond the items below. Scope: none found. Parallelisation: the file locks still hold (no new files touched). One user decision is open (D1, Hermes rejoin).
+
+### Carried over from Round 1
+| Item | User's answer | Where fixed |
+|------|---------------|-------------|
+| — | none (round 1 left no decision open) | — |
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Security / correctness | `room_fetch` wrote "exclusively … through a temp file and a rename". `os.Rename` replaces an existing destination on Unix, so the exclusive create only protected the temp name, and an existence check before the rename is a race. A `dest` that exists (or appears during a 10-minute download) would be overwritten, against the Analyst rule "A downloaded file must never overwrite an existing local file". | Architect R14 (`room_fetch`: temp in the destination's directory, published with `os.Link`, never `os.Rename`); tasks step 18, step 19 (a test where the file appears before the publish) |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness | `JoinRoomRequest` has plain `wake` and `context` fields, and the tool defaults `wake` to `normal`. A second `room_join` of the same room with only `room` would reset a `quiet` member to `normal` and clear its context. Analyst says a same-room join is "an update" and that the other fields "must stay as they were". | Architect R8, R14 tool table (a same-room `room_join` goes through the `room_update` merge); tasks steps 18, 19 |
+| W2 | Correctness / security | The README's Hermes webhook `--prompt` tells a woken agent to "Reply to the peer with mcp__agent_bus__send". A room wake would make the agent answer an `account@room` sender with `send` (which fails) or answer a `request` on its own. A wake turn has no user to ask, so that breaks the W2 request rule. | Architect Files to Modify (README); tasks step 25 (webhook prompt covers room rows) |
+| W3 | Completeness | The `agent-bus` skill's frontmatter `description` mentions only names and peer messages, so Claude Code would not load the skill when the user asks to join a meeting room. Then the loop guard, drift and attachment rules would never reach the agent. | Architect Files to Modify (SKILL.md); tasks step 23 |
+| W4 | Correctness / docs | README "Limits" says `hermes chat`, `hermes mcp test` and delegated children run their own shim with the same config, so with the same account. Any of them that calls `room_join` for the gateway's room takes the seat and ends the gateway's session (R9). That is new and destructive (today a second claim only gets `name_taken`), and nothing documented it. | tasks step 25 (Hermes Limits bullet). The rejoin wording itself is decision D1 |
+| W5 | Testing | Three Analyst edge cases had no test: `quiet` → `all` with queued posts (no retroactive wake), a repeated name in `to` counting once, and the mirror keeping room rows on `release_name`. | tasks step 7 (first two), step 15 (`DiscardPeerRows`) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Correctness | `ReplacedKeep` (24 h) was enforced only by pruning inside the next takeover, so with no later takeover an old row kept matching, while the README says 24 h. | Architect R19 Retention (lookup filters on `at`); tasks steps 3, 7 |
+| N2 | Correctness | A room request resolved by `auth` just before a takeover deleted its session would get `not_in_room` from `tx.seat`, not 401 `session_replaced`, so the shim would show "not in a room". | Architect R10 (*Gone session versus no seat*); tasks step 4 |
+| N3 | Correctness | `OpenAttachment` reads the row, then opens the file. A prune or a close committed in between makes the open fail, which would be a 500. | Architect R12 Download (missing file is `attachment_gone`); tasks step 5 |
+| N4 | Completeness | `accountGoneNotice` (removal through the `DropAfter401` account check) said only "your name was released" for a seated session. | Architect R15; tasks step 15 (code and test) |
+| N5 | Consistency | R3 gave an oversize context field 400 `too_large`, while `too_large` is 413 everywhere else, and `errTooLarge()`'s message is about message text. | Architect R3; tasks step 4 |
+| N6 | Correctness | R4 refused self in `to` without naming the code. | Architect R4 (400 `bad_request`); tasks steps 4, 7 |
+| N7 | Correctness | `mime.TypeByExtension(".txt")` returns `text/plain; charset=utf-8`, which fails the broker's `type/subtype` charset rule, so most text files would be labelled `application/octet-stream`. | Architect R14 (`mime.ParseMediaType` strips parameters); tasks steps 18, 19 |
+| N8 | Completeness | `cmd/agent-bus/main.go`'s usage text lists the broker flags, and step 11 did not update it. | Architect Files to Modify; tasks step 11 |
+| N9 | Completeness | CLAUDE.md's "Behaviours that span several files" lists which kinds wake, and its "Important check" `wait` line says "exits on … no name". Both change, and step 26 did not name them. | Architect Files to Modify; tasks step 26 |
+| N10 | Completeness | The upload transaction renames into `<dir>/<room_id>/`, but no step created that directory. | Architect R12 Upload step 3; tasks step 5 |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| D1 | 🟡 | The planned Hermes standing instruction says "rejoin the room after a gateway restart". Hermes memory applies to every Hermes process with that config: `hermes chat`, which is how the user usually talks to it, runs its own shim and so its own bus session, and so do delegated children. Following the instruction from such a process takes the gateway's seat and ends the gateway's session (W4). | (a) No automatic rejoin: the standing instruction says to join a room only when the user asks in that conversation, and after a restart Hermes stays out of the meeting until asked; (b) keep "rejoin after a restart" as planned and rely on the new Limits bullet; (c) drop room guidance from the Hermes section entirely and leave it to the skill | (a): an automatic rejoin from the wrong process silently knocks the gateway out of the meeting, while a missing rejoin only costs the user one request |
+
+### Overrides earlier rounds
+- none. B1 tightens round 1's N2 (repeat fetch to the default path) without undoing it: a matching existing file is still returned without a download.
+
+### Residual risks (couldn't be verified offline)
+- `os.Link` needs a filesystem that supports hard links (NTFS, ext4, APFS do; FAT/exFAT and some network shares do not). On such a `dest`, `room_fetch` fails with the link error and the agent can pick another path. Confirm the error text is clear in step 19.
+- Round 1's residual risks still apply (multipart refusal before the `file` part, `os.UserCacheDir()` on a headless Hermes host, deleting an open file on Windows, the modernc migration with cascading keys).
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 1 — 2026-12-03
 
 **Summary:** The plan fits the codebase well: `Store.update` transactions, inbox fan-out, the mirror, `guard`ed tools and the wake socket are reused as they are, and the symbols and paths it cites exist (`deleteSession`, `depart`, `DropAfter401` with its six call sites, `brokerTooOld`, `escapeContent`, `FilterNames`, the hook's `names()`, `IsWaking` in `mirror.Summary`/`drop`). The main risks were in the takeover notice and the rollback promise. The replaced notice would have been missed on the usual path, because the shim's open long-poll ends in `Store.Sync` with the generic `ErrUnauthorized`. `room_join` through `withSession` would have rejoined at once after being replaced, causing the ping-pong the notice exists to stop. The `ON DELETE RESTRICT` seat keys would have broken every session delete of the previous broker after a rollback. `attachment_gone` was unreachable, because pruning deleted the row. Event rows carried no field from which the shim could write its fixed reason sentences. All five are fixed in the spec. Security: one rendering gap (topic and attachment names in a plain header), fixed. Scope: none found (no creep beyond Analyst.md; P2/P8 stay out). Parallelisation: `sweeper.go` and `server.go` were missing from the file locks, now added. No user decision is open.

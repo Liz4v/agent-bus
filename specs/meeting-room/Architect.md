@@ -41,7 +41,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - Joining needs no session name. A session may sit in a room without ever calling `claim_name`, and 1-to-1 messaging by name stays as it is (Q7).
 
 **R3 — Join rules, in order, in one transaction** (`POST /v1/room/join`).
-1. The room name fails `ValidName`: 400 `bad_name`. The wake level is not `quiet`, `normal` or `all`: 400 `bad_request`. A context field is too long (R7): 400 `too_large`.
+1. The room name fails `ValidName`: 400 `bad_name`. The wake level is not `quiet`, `normal` or `all`: 400 `bad_request`. A context field is too long (R7): 413 `too_large`, with a message naming the context limit, not the message-text one *(critic round 2, N5: `too_large` is 413 everywhere else)*.
 2. The caller already sits in a room:
    - in a different room: 409 `in_room`, with the message "you are in room X; room_leave first";
    - in the same room: the call acts as an update. It replaces the context and wake level as R8 does, announces only what changed, and returns the room view.
@@ -53,7 +53,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 **R4 — Posts.**
 - `room_posts(id, room_id, from_account, kind, to_json, moderator, topic, pointer_json, attachment_id NULL, text, at)`, with an index on `(room_id, id)`.
 - `kind` is `request`, `answer` or `info` (Q9).
-- `to` is an optional list of supervisor (account) names. Each must name a current member, compared by key. An unknown name gives 400 `not_member`, naming the first unknown name, so a typo is caught instead of silently not waking anyone. The poster may not name itself. Duplicates are removed.
+- `to` is an optional list of supervisor (account) names. Each must name a current member, compared by key. An unknown name gives 400 `not_member`, naming the first unknown name, so a typo is caught instead of silently not waking anyone. The poster may not name itself (400 `bad_request`, "you cannot address yourself") *(critic round 2, N6)*. Duplicates are removed.
 - `moderator` is a boolean mark set by the poster (Q3 "revised again": message metadata, not participant metadata).
 - `topic` is a boolean that is valid only with kind `info` (400 `bad_request` otherwise) and implies `moderator`. A topic post also copies its text, author and time onto the `rooms` row as the current topic. That copy is kept apart from the window, so the topic survives after its post rolls off (Q3, latest).
 - `pointer` is optional: `{repo, commit, path}`, each optional, each at most `MaxPointerField` (512) bytes, and at least one of them non-empty when a pointer is given (Q4).
@@ -87,7 +87,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - A context update sends one non-waking `room_member` row to the others, with text "alice updated their context" and `room_meta.event = "context"`. The new context is carried in `room_meta.member` and rendered from it.
 
 **R8 — Update in place** (`POST /v1/room/update`, Q1 and Q5).
-- `wake` is optional. `context` is optional, and when present it replaces the whole stored context. The shim merges the agent's partial arguments with the context it last sent, so the agent can change only `branch`.
+- `wake` is optional. `context` is optional, and when present it replaces the whole stored context. The shim merges the agent's partial arguments with the context it last sent, so the agent can change only `branch`. A `room_join` for the room the session already sits in (the mirror's room, compared by key) goes through the same merge and is sent as an update, so an omitted `wake` keeps the current level instead of resetting to `normal`, and omitted context fields stay *(critic round 2, W1: Analyst "treat it as an update" and "the other fields must stay as they were")*. The broker's same-room join path (R3 step 2) stays for the race where the mirror has not seen the room yet.
 - Each change that actually changes something sends one non-waking `room_member` row ("alice changed their wake level to quiet", `room_meta.event = "wake"`). Q13 asks for an announced level change.
 - It returns the room view without posts.
 
@@ -112,6 +112,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - If no seat remains, it deletes the room (R1).
 - On `room_leave` it also deletes the session's own unread room rows (inbox rows whose `room_meta` is not null) in the same transaction. The shim mirrors this with `DiscardRoomRows`, the same way `DiscardPeerRows` works (R14).
 - `deleteSession` calls `leaveRoom` before `depart` and before the `DELETE`.
+- **Gone session versus no seat.** `tx.seat(session)` returns `ErrUnauthorized` when the session row no longer exists and `not_in_room` only when the session exists without a seat, so a room request that was resolved before a takeover deleted its session still ends as 401 `session_replaced` through `writeErr` (R19) *(critic round 2, N2)*.
 - A disconnect inside the grace period shows nothing in the room (Q6). `setDisconnected` stays partner-only. The member list's `connected` field is the only sign.
 
 **R11 — Release keeps room rows.** `ReleaseName` today deletes all of the session's inbox rows except `registration_pending`. It now also keeps rows with a non-null `room_meta`, because releasing a 1-to-1 name does not leave the room. `Mirror.DiscardPeerRows` gets the same rule.
@@ -126,9 +127,9 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - **Upload** is `POST /v1/room/attachments` as `multipart/form-data` with two parts, in order: `post`, a JSON `PostRequest`, then `file`, the raw bytes. The handler:
   1. checks the seat before reading the file, to fail fast;
   2. streams the file to `<dir>/tmp/<random>` under `MaxBytesReader(limit + 1 MiB)`, computing size and SHA-256. A file over the limit gives 413 `too_large`, and the temp file is removed;
-  3. runs one transaction: re-check the seat, insert the attachment row, insert the post (R4) with `attachment_id`, fan out, mark kept attachments beyond the newest 5 as `kept = 0`, and rename the temp file to its final path. The rename happens inside the transaction, after the insert gives the id. When the transaction does not commit, the file is removed (`Tx.onRollback`), so a committed row always has its file. `Store.update` runs `onRollback` both when `fn` fails and when `Commit` itself fails;
+  3. runs one transaction: re-check the seat, insert the attachment row, insert the post (R4) with `attachment_id`, fan out, mark kept attachments beyond the newest 5 as `kept = 0`, create `<dir>/<room_id>` (0700) if missing, and rename the temp file to its final path. The rename happens inside the transaction, after the insert gives the id. When the transaction does not commit, the file is removed (`Tx.onRollback`), so a committed row always has its file. `Store.update` runs `onRollback` both when `fn` fails and when `Commit` itself fails;
   4. after the commit, deletes the files of pruned attachments and of closed rooms (`Tx.afterCommit`).
-- **Download** is `GET /v1/room/attachments/{id}`. It needs a seat in the attachment's room; otherwise it gives 404 `no_such_attachment`, the same answer as for an id that never existed. A row in the caller's room with `kept = 0` gives 410 `attachment_gone`. The body is streamed with `Content-Type: application/octet-stream`. Name, size and SHA-256 come from the `X-Agent-Bus-Name` header (percent-encoded), `Content-Length` and `X-Agent-Bus-Sha256`. The broker never sends the stored media type as `Content-Type`.
+- **Download** is `GET /v1/room/attachments/{id}`. It needs a seat in the attachment's room; otherwise it gives 404 `no_such_attachment`, the same answer as for an id that never existed. A row in the caller's room with `kept = 0` gives 410 `attachment_gone`, and so does a kept row whose file is missing when it is opened (pruned or closed between the row read and the open), instead of a 500 *(critic round 2, N3)*. The body is streamed with `Content-Type: application/octet-stream`. Name, size and SHA-256 come from the `X-Agent-Bus-Name` header (percent-encoded), `Content-Length` and `X-Agent-Bus-Sha256`. The broker never sends the stored media type as `Content-Type`.
 - **Never parsed.** The broker never opens, unpacks or sniffs a file (Q4). `media_type` is a label the client sets: at most 128 bytes, the `type/subtype` charset only, and otherwise replaced by `application/octet-stream`.
 - **Startup cleanup.** When the broker starts, in this order:
   1. it closes every room that has no seat (one transaction; possible only after a rollback to an older broker, B2);
@@ -171,11 +172,11 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 
 | Tool | Arguments | Effect |
 |---|---|---|
-| `room_join` | `room`, `wake` (`quiet`/`normal`/`all`, default `normal`), `remote`, `branch`, `commit`, `directory`, `note` | Join or create the room. Returns the room view with the last ≤20 posts. Tells the agent to arm the wake if it is not armed. |
-| `room_post` | `kind`, `text`, `to` (list of supervisors), `moderator`, `topic`, `repo`, `commit`, `path`, `attach` (local file path) | Post to the room. With `attach`, the shim checks that the path is a regular file, takes its base name as the attachment name and `mime.TypeByExtension` as the media type, and uploads it with the post. |
+| `room_join` | `room`, `wake` (`quiet`/`normal`/`all`, default `normal` on a new seat), `remote`, `branch`, `commit`, `directory`, `note` | Join or create the room. Returns the room view with the last ≤20 posts. Tells the agent to arm the wake if it is not armed. For the room it already sits in, it acts as `room_update` (R8). |
+| `room_post` | `kind`, `text`, `to` (list of supervisors), `moderator`, `topic`, `repo`, `commit`, `path`, `attach` (local file path) | Post to the room. With `attach`, the shim checks that the path is a regular file, takes its base name as the attachment name and `mime.TypeByExtension` as the media type, with its parameters stripped (`mime.ParseMediaType`; `text/plain; charset=utf-8` becomes `text/plain`, which the broker's charset rule accepts), and uploads it with the post. |
 | `room_info` | `history` (bool) | Members (supervisor, context, wake level, connected), topic, attachment manifest; with `history`, the kept posts. |
 | `room_update` | `wake`, `remote`, `branch`, `commit`, `directory`, `note` | Change the wake level or context in place. Given fields replace stored ones, and `""` clears one. |
-| `room_fetch` | `attachment` (id), `dest` (optional absolute file path) | Download to `dest`, or by default to `<UserCacheDir>/agent-bus/rooms/<sanitised room>/<id>-<sanitised name>`. The file is created exclusively (no overwrite), mode 0600, through a temp file and a rename. The size and SHA-256 are verified, and the result gives the path and size only, never the content. When the default path already exists with the expected size and SHA-256 (a repeat fetch), it returns that path without downloading; any other existing file, at the default path or at `dest`, is refused. |
+| `room_fetch` | `attachment` (id), `dest` (optional absolute file path) | Download to `dest`, or by default to `<UserCacheDir>/agent-bus/rooms/<sanitised room>/<id>-<sanitised name>`. The file is never written over: the download goes to a temp file (0600) in the destination's directory, and is published with `os.Link` to the final name, which fails if the name exists, then the temp is removed. `os.Rename` is not used, because it replaces an existing file on Unix, and a separate existence check before it is a race *(critic round 2, B1)*. The size and SHA-256 are verified, and the result gives the path and size only, never the content. When the default path already exists with the expected size and SHA-256 (a repeat fetch), it returns that path without downloading; any other existing file, at the default path or at `dest`, is refused. |
 | `room_leave` | — | Leave the room. Others are told. Unread room rows are discarded. |
 
 - **Joining makes a session needed.** `room_join` uses `withSession` (it may register a session) like `claim_name`. The other room tools use the current token and answer "You are not in a room; call room_join first" when there is none.
@@ -186,6 +187,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 **R15 — Drop notice.**
 - **Expiry.** `dropNotice`, used for a plain expiry, covers the room. When the mirror held a room, it adds: "Your seat in room X was released; call room_join again if the user still wants to be in the meeting." The no-room wording is unchanged.
 - **Replacement.** A drop caused by `session_replaced` uses its own fixed notice, written by the shim and naming the room from the mirror: "A newer session of your agent-bus account joined room X and took over this session's seat, so this session ended: its name (if any) was released and its unread messages were discarded. Do not call room_join again unless the user asks: the other session holds the seat, and rejoining would end it in turn." The last sentence stops two live windows from taking the seat back and forth.
+- **Account no longer active.** `accountGoneNotice` (the `DropAfter401` account check) also says "Your seat in room X was released." when the mirror held a room *(critic round 2, N4)*.
 - The unread-row count is appended as in `DropWithNotice`.
 
 **R19 — The `replaced` record (user decision Q4 → B).**
@@ -194,7 +196,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - **Mid-request** *(critic round 1, B1)*. A session can vanish after `s.auth` resolved it: the takeover wakes S1's open long-poll (`wakeOnly`), and `Store.Sync` then finds no session row and returns the generic `ErrUnauthorized`. The shim's mirror is almost always in a long-poll, so this is the usual path, not a corner case. `Server.writeErr` therefore maps an `ErrUnauthorized` to `ErrSessionReplaced` when the request's bearer token is in `replaced` (`Store.IsReplaced(ctx, token)`, the same hash lookup). This covers every session route in one place, `Sync`'s second pass included. On the credential routes (`POST /v1/sessions`, `GET /v1/account`) the bearer is a credential whose hash is never in `replaced`, so nothing changes there.
   - The status stays 401. Old shims and `client.ErrUnauthorized` matching are unchanged, and `APIError.Is` still matches.
   - The lookup adds a second indexed query only on the failure path.
-- **Retention.** `ReplacedKeep = 24h`. A shim that comes back later than that gets the generic notice, which is acceptable. Rows are pruned inside the takeover transaction (R9), and removing an account cascades.
+- **Retention.** `ReplacedKeep = 24h`. The lookup (in `SessionByToken` and `IsReplaced`) matches only rows with `at > now - ReplacedKeep`, so the 24 h the README states holds even when no later takeover prunes *(critic round 2, N1)*. A shim that comes back later than that gets the generic notice, which is acceptable. Rows are pruned inside the takeover transaction (R9), and removing an account cascades.
 - **Shim.** `Session.DropAfter401(ctx, token)` becomes `DropAfter401(ctx, token, err)`. When `err` is an `*client.APIError` with code `session_replaced`, it calls `DropWithNotice(token, replacedNotice(room))` without the `GET /v1/account` check. Otherwise it behaves as today.
   - The room name comes from the mirror, through a `Session` hook the mirror installs (`roomName func() string`). The broker's message text is never shown.
   - All six existing call sites pass the error they got: `mirror.go` loop, `tools.go` `withSession`/`send`/`releaseName`, `admin.go` (2). Every room tool that uses the current token (`room_post`, `room_info`, `room_update`, `room_fetch`, `room_leave`) is a new call site and does the same on a 401: `DropAfter401(ctx, tok, err)`, then fails with "You are not in a room; call room_join first" (the drop notice is prepended).
@@ -348,7 +350,7 @@ CREATE TABLE replaced(
 | `internal/broker/sweeper.go` | The reap passes `reasonLost` to `deleteSession` (step 3); no other change |
 | `internal/broker/accounts.go` | `Remove` reaches `leaveRoom` with `removed` through `deleteSession` (check only; the reason mapping is in `deleteSession`) |
 | `internal/broker/server.go` | Register the routes; `Config.AttachmentsDir`, `Config.MaxAttachmentBytes`; the attachments directory (0700) and startup cleanup in `Run`; `writeErr` maps `ErrUnauthorized` to `ErrSessionReplaced` for a replaced bearer token (R19, B1) |
-| `cmd/agent-bus/main.go` | Broker flags `--attachments` and `--max-attachment` |
+| `cmd/agent-bus/main.go` | Broker flags `--attachments` and `--max-attachment`, and the usage text |
 | `internal/shim/mirror.go` | `room` field, `Summary.InRoom`, `Wakes`, `DiscardRoomRows`, `DiscardPeerRows` keeps room rows, `DropReport.Room` |
 | `internal/shim/session.go` | `DropReport.Room`, the `dropNotice` wording (R15); `DropAfter401(ctx, token, err)` with the `session_replaced` branch and `replacedNotice`; `replacedPending`, cleared by `TakeNotice` (R19) |
 | `internal/shim/admin.go` | Its two `DropAfter401` calls pass the error (R19) |
@@ -358,10 +360,10 @@ CREATE TABLE replaced(
 | `internal/wait/wait.go` | `FilterNames` uses `protocol.ValidSender` |
 | `internal/hook/hook.go` | `(Named‖Subscribed‖InRoom) && !Armed`; `names()` uses `ValidSender` |
 | `internal/hermeswake/*` | No code change (it reads WAIT/STATUS); covered by e2e |
-| `skills/agent-bus/SKILL.md` | New "Meeting rooms" section, tool list, Facts (20 posts, 5 attachments, 50 MiB default, wake levels, kinds), Avoid entries (R16); wait now also stays armed in a room |
+| `skills/agent-bus/SKILL.md` | Frontmatter `description` also triggers on meeting rooms (joining, posting, room wakes); new "Meeting rooms" section, tool list, Facts (20 posts, 5 attachments, 50 MiB default, wake levels, kinds), Avoid entries (R16); wait now also stays armed in a room |
 | `skills/agent-bus-hostmaster/SKILL.md` | Removal also takes the user's room seats, and the rooms are told |
-| `README.md` | Intro, broker flags and files table (attachments dir), Stop hook paragraph (in a room), "The agent workflow" room subsection, a pre-meeting checklist (W5), upgrade note (additive migration 4, rollback is a binary swap), Hermes standing instruction (rejoin the room after a restart), Security model bullets (room names are the only access control; attachments on disk; content untrusted; uploads can leak files) |
-| `CLAUDE.md` | Architecture: the room tables, `rooms.go`, six more tools, the attachments dir; "Important check" list gains the room constants and tools |
+| `README.md` | Intro, broker flags and files table (attachments dir), Stop hook paragraph (in a room), "The agent workflow" room subsection, a pre-meeting checklist (W5), upgrade note (additive migration 4, rollback is a binary swap), Hermes standing instruction (rejoin the room after a restart; wording pending decision D1 of critic round 2), Hermes webhook `--prompt` (room rows: reply in the room only under the reply rule, never answer a `request` without the user's decision, `{from}` may show `account@room`), Hermes Limits (another Hermes process with the same config that joins the room takes the gateway's seat and ends its session), Security model bullets (room names are the only access control; attachments on disk; content untrusted; uploads can leak files) |
+| `CLAUDE.md` | Architecture: the room tables, `rooms.go`, six more tools, the attachments dir; "Behaviours that span several files" (room posts wake per recipient level, room events never wake); "Important check" list gains the room constants and tools, and its `wait` line says "no name and no room" |
 
 ## Dependencies Between Steps
 
