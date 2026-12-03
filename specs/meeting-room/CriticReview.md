@@ -2,6 +2,57 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 3 — 2026-12-03
+
+**Summary:** The fixes of rounds 1 and 2 hold against the code. `writeErr` is still the one exit for every session route's `ErrUnauthorized`. All `deleteSession` callers (`DeleteSelf`, the sweeper reap, `deleteAccount` for removal, rejection, expiry and `recover`) run inside `Store.update`. The old broker's `migrate` returns early at `user_version >= 3`, so a V4 database stays a binary-swap rollback. `hermes-wake` sends its `from` list through `wait.FilterNames`, so `ValidSender` reaches it without a code change, as the plan says. The shipped systemd unit (`StateDirectory=agent-bus`, default `--db` under it) makes the default attachments directory writable under `ProtectSystem=strict`, so no unit change is needed. This round found no blocker. It found three warnings, all about whether the tree builds and the planned tests pass. Step 3 changes `enqueue`'s signature, but four of its seven callers live in files the step did not name (`names.go`, `accounts.go` and two test files). The existing migration tests assert `user_version == 3`, so Checkpoint A ("the existing tests stay green") was unreachable. And Go's `multipart.Writer.CreateFormFile` always sets `application/octet-stream`, which would silently drop the media type the plan sends in the part header. The notes are small contract gaps: an update that changes both wake and context sent two lines where Analyst says one, the source of the expected checksum for a repeat fetch, and a few doc and ordering fixes. Correctness otherwise: none found. Security: none found beyond N5 (a log test). Data integrity: none found (N8 skipped). Scope: none found. Parallelisation: the file locks were missing the `enqueue` callers (W1), and step 21 sat in Track C although it vets every package (N7). No decision for the user.
+
+### Carried over from Round 2
+| Item | User's answer | Where fixed |
+|------|---------------|-------------|
+| D1 (Hermes rejoin) | (a), already applied in round 2 | Architect Files to Modify (README); tasks step 25. Checked: still in place |
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| — | — | none | — |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Completeness / parallelisation | Step 3 gives `tx.enqueue` a new `meta` parameter and says "update the existing callers with `nil`", but it named only `store.go` and `sweeper.go`. The callers are `names.go:201` (`Send`), `names.go:265` (`depart`), `accounts.go:213` (`notifyAdmins`), `sweeper.go:268`, `store_test.go:91,235` and `names_test.go:324`. The package would not compile after step 3 as scoped, and `names.go` (also step 6) and `accounts.go` were missing from the file locks. | tasks step 3 (file list and caller list); Architect Files to Modify (`names.go`, `sweeper.go`, `accounts.go`, `store_test.go`, `names_test.go`), file locks (`names.go` steps 3 then 6; the `store.go` line also said step 6 touches it, which it does not) |
+| W2 | Testing | `store_test.go` asserts `user_version == 3` at lines 121, 578 and 749 (reopen, migration from V1, migration from V2). With migration 4 they fail, so Checkpoint A after step 4 ("the existing tests stay green") could not pass, and no step updated them. | tasks step 3; Architect Files to Modify (`store_test.go`) |
+| W3 | Architecture fit | R12 carries the media type in the `file` part's `Content-Type`, but `multipart.Writer.CreateFormFile` hard-codes `application/octet-stream`. A client built the usual way would label every attachment `application/octet-stream`, and step 19's `.txt` → `text/plain` test would fail, with a risk that the test gets "fixed" instead of the client. | tasks step 13 (`CreatePart` with an explicit `Content-Disposition`, escaped filename, and `Content-Type`) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Correctness | R8 sent one `room_member` row per change, so a `room_update` that changes both the wake level and the context told the others in two lines. Analyst: "tell the others in one non-waking line, only for what actually changed". | Architect R7, R8, R13 (`event` values), R18 (`EventWakeContext`); tasks steps 1, 7, 16 |
+| N2 | Consistency | The `room_join` tool row promised "the room view with the last ≤20 posts", but a same-room `room_join` goes through `POST /v1/room/update` (round 2, W1), which returns no posts. | Architect R14 tool table (view without posts, plus a pointer to `room_info` with `history`); tasks step 18 |
+| N3 | Completeness | A repeat `room_fetch` to the default path compares the existing file with "the expected size and SHA-256", but the plan did not say where the shim gets them before downloading: `FetchAttachment` returns the metadata only after it has streamed the body. | Architect R14 `room_fetch` (from the `GET /v1/room` manifest; an id not in it goes to the download); tasks step 18 |
+| N4 | Correctness | `GET /v1/room/attachments/{id}` did not say what a non-numeric or non-positive `{id}` returns. | tasks step 9 (404 `no_such_attachment`, like an unknown id) |
+| N5 | Security / testing | Analyst: "the broker never logs post text, context or file content". R17 says so, but no test checked it, while `TestLogsHoldNoSecrets` already checks the same thing for secrets. | tasks step 12 |
+| N6 | Completeness | A wake from `alice@standup` tempts an agent to reply with `send`, which rejects the name. The README's Hermes prompt covers this (round 2, W2), but the agent-bus skill step did not. | tasks step 23 |
+| N7 | Parallelisation / consistency | Step 21 (`GOOS=windows go vet ./...`) was listed in Track C, but it vets the broker and client code too, so it must run after all three tracks. Architect's Files to Modify row for `text.go` listed three closing tags while R14 and step 16 list six. | Architect Parallelisation (step 21 after all tracks), Files to Modify (`text.go`) |
+| N8 | Data integrity | The child-key columns `seats.account_id`, `room_posts.attachment_id` and `replaced.account_id` have no index, so an account delete or a room close scans those tables. | Skipped: the tables hold at most a few rows per account and 20 posts per room, so the scans cost nothing worth a schema line |
+| N9 | Operational | Checked whether the attachments directory needs a systemd change: `deploy/agent-bus.service` uses `DynamicUser`, `StateDirectory=agent-bus` and `ProtectSystem=strict`, with the default `--db` under `/var/lib/agent-bus`, so `attachments/` next to the DB is writable and private. | No change needed |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+### Overrides earlier rounds
+- none. N2 makes round 2's W1 (a same-room `room_join` is an update) consistent with the tool table; it does not change the behaviour.
+
+### Residual risks (couldn't be verified offline)
+- Go's multipart parser and non-ASCII attachment names: `CreatePart` with a raw UTF-8 `filename` and the broker's `Part.FileName()` should round-trip, but confirm with a test name such as `résumé.pdf` in step 12 or 19.
+- The residual risks of rounds 1 and 2 still apply (`os.Link` on filesystems without hard links, refusing a large upload before its `file` part is read, `os.UserCacheDir()` on a headless Hermes host, deleting an open file on Windows, cascading keys in the modernc migration).
+
+### Verdict
+Approved
+
+---
+
 ## Round 2 — 2026-12-03
 
 **Summary:** Round 1's five blockers hold up against the code: `writeErr` is the one place every session route's `ErrUnauthorized` passes through (`auth`, `Store.Sync`'s second pass), the seat cascades keep the previous broker's `deleteSession`/`deleteAccount` working, the tombstones make `attachment_gone` reachable, `RoomMeta.event` gives the shim its fixed sentences, and `room_join`'s no-retry path stops the ping-pong. All `deleteSession` callers (`DeleteSelf`, the sweeper reap, `deleteAccount` for removal, recovery and expiry) run inside `Store.update`, so `afterCommit`/`onRollback` cover them, and no code deletes sessions any other way. This round found one blocker: `room_fetch`'s "temp file and a rename" replaces an existing file on Unix, which breaks the Analyst rule that a download never overwrites a local file. The warnings are a same-room `room_join` that would reset a `quiet` member to `normal` and wipe its context, the Hermes integration (the webhook prompt tells a woken agent to answer with `send`, and another Hermes process with the same config would take the gateway's seat), the skill's trigger description, which does not mention rooms, and Analyst edge cases with no test. The notes are small contract gaps. Correctness, data integrity and security otherwise: none found beyond the items below. Scope: none found. Parallelisation: the file locks still hold (no new files touched). One user decision was raised (D1, Hermes rejoin); the user chose (a), no automatic rejoin, and it is applied.

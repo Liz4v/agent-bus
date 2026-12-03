@@ -84,11 +84,11 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 **R7 — Context (Q5).**
 - Optional `remote`, `branch`, `commit` and `directory`, each at most `MaxContextField` (256) bytes, plus a free-text `note` of at most `MaxContextNote` (1 KiB).
 - The context is self-reported and framed as untrusted wherever it is rendered.
-- A context update sends one non-waking `room_member` row to the others, with text "alice updated their context" and `room_meta.event = "context"`. The new context is carried in `room_meta.member` and rendered from it.
+- A context update sends one non-waking `room_member` row to the others, with text "alice updated their context" and `room_meta.event = "context"`. The new context is carried in `room_meta.member` and rendered from it. When one call changes both the context and the wake level, it sends a single row with `event = "wake_context"` (R8).
 
 **R8 — Update in place** (`POST /v1/room/update`, Q1 and Q5).
 - `wake` is optional. `context` is optional, and when present it replaces the whole stored context. The shim merges the agent's partial arguments with the context it last sent, so the agent can change only `branch`. A `room_join` for the room the session already sits in (the mirror's room, compared by key) goes through the same merge and is sent as an update, so an omitted `wake` keeps the current level instead of resetting to `normal`, and omitted context fields stay *(critic round 2, W1: Analyst "treat it as an update" and "the other fields must stay as they were")*. The broker's same-room join path (R3 step 2) stays for the race where the mirror has not seen the room yet.
-- Each change that actually changes something sends one non-waking `room_member` row ("alice changed their wake level to quiet", `room_meta.event = "wake"`). Q13 asks for an announced level change.
+- A call that actually changes something sends **one** non-waking `room_member` row, whatever it changed: `room_meta.event = "wake"` ("alice changed their wake level to quiet"), `"context"`, or `"wake_context"` when both changed. Nothing is sent when nothing changed. Q13 asks for an announced level change; Analyst asks for "one non-waking line, only for what actually changed" *(critic round 3, N1: one row per change gave two lines when both changed)*.
 - It returns the room view without posts.
 
 **R9 — Seat takeover (Q10).**
@@ -150,7 +150,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 | GET | `/v1/room/attachments/{id}` | — | 200 raw bytes, with headers as in R12 | `no_such_attachment`, `attachment_gone` |
 
 - **`POST /v1/sync`.** `SyncResponse` gains `room string`, the room the session sits in or `""`. `Message` gains `room *RoomMeta` (`omitempty`). Old shims ignore both.
-- **`RoomMeta`** is `{room, post_id, post_kind, to, moderator, topic, pointer, attachment, wake, member, event}`. `attachment` is `{id, name, media_type, size, sha256}`. `member` is a `Member` and is set on `room_joined` and `room_member` rows. `event` is set on the event rows and tells the shim which fixed sentence to write: `joined` or `rejoined` on `room_joined`; `left`, `ended`, `lost` or `removed` on `room_left`; `wake` or `context` on `room_member` (constants in `internal/protocol/rooms.go`). An unknown `event` renders as a neutral "membership changed" sentence.
+- **`RoomMeta`** is `{room, post_id, post_kind, to, moderator, topic, pointer, attachment, wake, member, event}`. `attachment` is `{id, name, media_type, size, sha256}`. `member` is a `Member` and is set on `room_joined` and `room_member` rows. `event` is set on the event rows and tells the shim which fixed sentence to write: `joined` or `rejoined` on `room_joined`; `left`, `ended`, `lost` or `removed` on `room_left`; `wake`, `context` or `wake_context` on `room_member` (constants in `internal/protocol/rooms.go`). An unknown `event` renders as a neutral "membership changed" sentence.
 - **Room rows.** On a room row, `from` is null and `from_account` is the poster's or member's account. The inbox stores `room_meta` as JSON in one new nullable column, and the sync row-size estimate adds its length.
 - **New kinds:** `room_post`, `room_joined`, `room_left`, `room_member`.
 - **New codes:** `in_room` (409), `not_in_room` (409), `not_member` (400), `no_such_attachment` (404), `attachment_gone` (410), `session_replaced` (401, on any session-authenticated route; R19).
@@ -172,11 +172,11 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 
 | Tool | Arguments | Effect |
 |---|---|---|
-| `room_join` | `room`, `wake` (`quiet`/`normal`/`all`, default `normal` on a new seat), `remote`, `branch`, `commit`, `directory`, `note` | Join or create the room. Returns the room view with the last ≤20 posts. Tells the agent to arm the wake if it is not armed. For the room it already sits in, it acts as `room_update` (R8). |
+| `room_join` | `room`, `wake` (`quiet`/`normal`/`all`, default `normal` on a new seat), `remote`, `branch`, `commit`, `directory`, `note` | Join or create the room. Returns the room view with the last ≤20 posts. Tells the agent to arm the wake if it is not armed. For the room it already sits in, it acts as `room_update` (R8): the result is the view without posts, with one line saying that `room_info` with `history` shows the window *(critic round 3, N2: the update route returns no posts, and the window's posts may already be unread in the inbox)*. |
 | `room_post` | `kind`, `text`, `to` (list of supervisors), `moderator`, `topic`, `repo`, `commit`, `path`, `attach` (local file path) | Post to the room. With `attach`, the shim checks that the path is a regular file, takes its base name as the attachment name and `mime.TypeByExtension` as the media type, with its parameters stripped (`mime.ParseMediaType`; `text/plain; charset=utf-8` becomes `text/plain`, which the broker's charset rule accepts), and uploads it with the post. |
 | `room_info` | `history` (bool) | Members (supervisor, context, wake level, connected), topic, attachment manifest; with `history`, the kept posts. |
 | `room_update` | `wake`, `remote`, `branch`, `commit`, `directory`, `note` | Change the wake level or context in place. Given fields replace stored ones, and `""` clears one. |
-| `room_fetch` | `attachment` (id), `dest` (optional absolute file path) | Download to `dest`, or by default to `<UserCacheDir>/agent-bus/rooms/<sanitised room>/<id>-<sanitised name>`. The file is never written over: the download goes to a temp file (0600) in the destination's directory, and is published with `os.Link` to the final name, which fails if the name exists, then the temp is removed. `os.Rename` is not used, because it replaces an existing file on Unix, and a separate existence check before it is a race *(critic round 2, B1)*. The size and SHA-256 are verified, and the result gives the path and size only, never the content. When the default path already exists with the expected size and SHA-256 (a repeat fetch), it returns that path without downloading; any other existing file, at the default path or at `dest`, is refused. |
+| `room_fetch` | `attachment` (id), `dest` (optional absolute file path) | Download to `dest`, or by default to `<UserCacheDir>/agent-bus/rooms/<sanitised room>/<id>-<sanitised name>`. The file is never written over: the download goes to a temp file (0600) in the destination's directory, and is published with `os.Link` to the final name, which fails if the name exists, then the temp is removed. `os.Rename` is not used, because it replaces an existing file on Unix, and a separate existence check before it is a race *(critic round 2, B1)*. The size and SHA-256 are verified, and the result gives the path and size only, never the content. When the default path already exists with the expected size and SHA-256 (a repeat fetch), it returns that path without downloading. The expected size and SHA-256 come from the manifest of `GET /v1/room`; an id that is not in the manifest goes straight to the download, which answers `no_such_attachment` or `attachment_gone` *(critic round 3, N3)*; any other existing file, at the default path or at `dest`, is refused. |
 | `room_leave` | — | Leave the room. Others are told. Unread room rows are discarded. |
 
 - **Joining makes a session needed.** `room_join` uses `withSession` (it may register a session) like `claim_name`. The other room tools use the current token and answer "You are not in a room; call room_join first" when there is none.
@@ -230,7 +230,7 @@ The migration is purely additive (new tables, one new nullable column). Unlike t
 - `MaxMediaType = 128`
 - `MaxAttachmentName = 255`
 - `ReplacedKeep = 24 * time.Hour` (R19)
-- the leave reasons `LeaveLeft`, `LeaveEnded`, `LeaveLost`, `LeaveRemoved` and the other `RoomMeta.event` values (`EventJoined`, `EventRejoined`, `EventWake`, `EventContext`)
+- the leave reasons `LeaveLeft`, `LeaveEnded`, `LeaveLost`, `LeaveRemoved` and the other `RoomMeta.event` values (`EventJoined`, `EventRejoined`, `EventWake`, `EventContext`, `EventWakeContext`)
 - the wake levels `WakeQuiet`, `WakeNormal`, `WakeAll`
 - the post kinds `PostRequest`, `PostAnswer`, `PostInfo`
 
@@ -345,16 +345,18 @@ CREATE TABLE replaced(
 |---|---|
 | `internal/protocol/protocol.go` | `Message.Room`, `SyncResponse.Room`, `StatusReply.InRoom`; the new codes (R13) |
 | `internal/protocol/protocol_test.go` | `Wakes` and `ValidSender` cases next to `IsWaking` (if not in `rooms_test.go`) |
+| `internal/broker/store_test.go` | The three `user_version` assertions (`v != 3`) become 4; the two `tx.enqueue` calls pass `nil` meta (step 3) |
+| `internal/broker/names_test.go` | Its `tx.enqueue` call passes `nil` meta (step 3) |
 | `internal/broker/store.go` | `schemaV4` (including `replaced`) and the stepwise migrate; `ErrSessionReplaced` and the `replaced` lookup in `SessionByToken` (R19); `Tx.afterCommit`/`onRollback`; `enqueue` takes an optional `room_meta`; `Sync` reads `room_meta` and `room`; `deleteSession` calls `leaveRoom` first; `reasonReplaced`; `Store` gets the attachment config |
-| `internal/broker/names.go` | `ReleaseName` keeps rows with `room_meta` (R11) |
-| `internal/broker/sweeper.go` | The reap passes `reasonLost` to `deleteSession` (step 3); no other change |
-| `internal/broker/accounts.go` | `Remove` reaches `leaveRoom` with `removed` through `deleteSession` (check only; the reason mapping is in `deleteSession`) |
+| `internal/broker/names.go` | `Send` and `depart` pass `nil` to the new `enqueue` parameter (step 3); `ReleaseName` keeps rows with `room_meta` (R11, step 6) |
+| `internal/broker/sweeper.go` | The reap passes `reasonLost` to `deleteSession`, and `setDisconnected` passes `nil` to `enqueue` (step 3); no other change |
+| `internal/broker/accounts.go` | `notifyAdmins` passes `nil` to `enqueue` (step 3). `Remove` reaches `leaveRoom` with `removed` through `deleteSession` (check only; the reason mapping is in `deleteSession`) |
 | `internal/broker/server.go` | Register the routes; `Config.AttachmentsDir`, `Config.MaxAttachmentBytes`; the attachments directory (0700) and startup cleanup in `Run`; `writeErr` maps `ErrUnauthorized` to `ErrSessionReplaced` for a replaced bearer token (R19, B1) |
 | `cmd/agent-bus/main.go` | Broker flags `--attachments` and `--max-attachment`, and the usage text |
 | `internal/shim/mirror.go` | `room` field, `Summary.InRoom`, `Wakes`, `DiscardRoomRows`, `DiscardPeerRows` keeps room rows, `DropReport.Room` |
 | `internal/shim/session.go` | `DropReport.Room`, the `dropNotice` wording (R15); `DropAfter401(ctx, token, err)` with the `session_replaced` branch and `replacedNotice`; `replacedPending`, cleared by `TakeNotice` (R19) |
 | `internal/shim/admin.go` | Its two `DropAfter401` calls pass the error (R19) |
-| `internal/shim/text.go` | `FrameRow` dispatches room kinds; `escapeContent` covers `room-post`, `room-event` and `room-member` closing tags; `SenderOf` handles room rows |
+| `internal/shim/text.go` | `FrameRow` dispatches room kinds; `escapeContent` covers the closing tags of `peer-message`, `room-post`, `room-event`, `room-member`, `room-topic` and `room-attachment` (R14); `SenderOf` handles room rows |
 | `internal/shim/tools.go` | Register the room tools; `withSession` gains a no-retry-on-`session_replaced` option for `room_join` (R19); the `Tools` doc comment ("eleven tools"); the `release_name` description notes that the room is kept |
 | `internal/shim/wake.go` | `StatusReply.InRoom`; the no-name condition and reason |
 | `internal/wait/wait.go` | `FilterNames` uses `protocol.ValidSender` |
@@ -382,10 +384,11 @@ CREATE TABLE replaced(
 
 - **Track A**, broker: steps 3–12.
 - **Track B**, client: steps 13–14, after step 1.
-- **Track C**, shim, wait and hook: steps 15–21, after step 1, with step 18 waiting for 13.
+- **Track C**, shim, wait and hook: steps 15–20, after step 1, with step 18 waiting for 13.
+- Step 21 (Windows vet) runs after all three tracks, because it vets the broker and client code too.
 - Tracks A, B and C touch disjoint files and can run in parallel once steps 1–2 are done.
 - **File locks:**
-  - `internal/broker/store.go` is touched by steps 3 and 6, so they run in sequence. `internal/broker/sweeper.go` is touched by step 3 only.
+  - `internal/broker/store.go` is touched by step 3 only (step 6 edits `names.go`, not `store.go`). `internal/broker/sweeper.go`, `accounts.go`, `store_test.go` and `names_test.go` are touched by step 3 only. `internal/broker/names.go` is touched by step 3 (the `enqueue` callers) and step 6 (`ReleaseName`), in that order.
   - `internal/broker/server.go` by step 10 only.
   - `internal/shim/text.go` is touched by step 16 only.
   - `internal/shim/tools.go` by step 15 (the `DropAfter401` call sites) and step 18, in that order.
