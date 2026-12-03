@@ -289,7 +289,7 @@
   - "The agent workflow": a "Meeting rooms" subsection with the tools, wake levels, kinds, window and takeover (the old session ends with a `session_replaced` notice, remembered for 24 h; a lone member's clean exit closes the room);
   - Security model: the `replaced` table holds only token hashes;
   - a new "Before a meeting" checklist (W5): the same agent-bus version everywhere, accounts `active` (`agent-bus status`), one broker URL, the broker host stays up, an agreed room name;
-  - Hermes standing instruction: rejoin the room after a gateway restart (wording subject to critic round 2 decision D1);
+  - Hermes standing instruction: no automatic rejoin. Join a room only when the user asks in that conversation; after a gateway restart Hermes stays out of the meeting until the user asks again (user decision D1, critic round 2);
   - Hermes webhook `--prompt` (step 4 of the Hermes section): it also covers room rows: reply in the room with `room_post` only under the reply rule (a post naming the user's account, or a `request` to the room), never with `send`; never answer a `request` without the user's decision, which a wake turn does not have, so leave it for the user; `{from}` may show `account@room`;
   - Hermes "Limits": `hermes chat`, `hermes mcp test` and delegated children use the same account, so one of them that calls `room_join` for the gateway's room takes the seat and ends the gateway's session (its name and unread messages go);
   - Security model:
