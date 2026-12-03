@@ -202,7 +202,7 @@ func (sw *Sweeper) sweepSession(ctx context.Context, id int64, disc sql.NullInt6
 			if err != nil {
 				return err
 			}
-			return tx.deleteSession(id, reasonLeft)
+			return tx.deleteSession(id, reasonLost)
 		})
 		if err != nil {
 			return err
@@ -265,7 +265,7 @@ SELECT s.name, a.name FROM sessions s JOIN accounts a ON a.id = s.account_id WHE
 		}
 		for _, o := range targets {
 			from, fromAccount := name.String, account
-			if err := tx.enqueue(o, &from, &fromAccount, kind, "", false); err != nil {
+			if err := tx.enqueue(o, &from, &fromAccount, kind, "", false, nil); err != nil {
 				return err
 			}
 		}

@@ -689,7 +689,8 @@ func TestAdminToolsOnlyWithHostmasterHint(t *testing.T) {
 	tb := newTestBroker(t)
 	plain := toolNames(t, newShimWith(t, tb, tb.c, nil, false))
 	host := toolNames(t, newShimWith(t, tb, tb.newClient(tb.bossCred), nil, true))
-	for _, n := range []string{"claim_name", "send", "read", "release_name", "wake_command"} {
+	for _, n := range []string{"claim_name", "send", "read", "release_name", "wake_command",
+		"room_join", "room_post", "room_info", "room_update", "room_fetch", "room_leave"} {
 		if !plain[n] || !host[n] {
 			t.Errorf("tool %s missing (plain %v, host %v)", n, plain[n], host[n])
 		}
@@ -707,7 +708,7 @@ func TestAdminToolsOnlyWithHostmasterHint(t *testing.T) {
 			t.Errorf("admin tool %s missing for the hostmaster", n)
 		}
 	}
-	if len(plain) != 5 || len(host) != 11 {
+	if len(plain) != 11 || len(host) != 17 {
 		t.Errorf("tool counts: plain %d, host %d", len(plain), len(host))
 	}
 }
@@ -724,6 +725,8 @@ func TestEveryToolReturnsTheSetupErrorWhenUnconfigured(t *testing.T) {
 		"send": {"peer": "bob", "text": "hi"}, "read": nil, "wake_command": nil,
 		"admin_list_accounts": nil, "admin_approve": {"name": "x"}, "admin_reject": {"name": "x"},
 		"admin_remove": {"name": "x"}, "admin_set_max_accounts": {"max": 3}, "admin_subscribe": {"subscribed": true},
+		"room_join": {"room": "r"}, "room_post": {"kind": "info", "text": "x"}, "room_info": nil,
+		"room_update": {"wake": "all"}, "room_fetch": {"attachment": 1}, "room_leave": nil,
 	}
 	for name, args := range calls {
 		text, isErr := e.call(name, args)

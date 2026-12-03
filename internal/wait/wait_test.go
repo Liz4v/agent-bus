@@ -128,6 +128,10 @@ func TestFilterNames(t *testing.T) {
 	if len(got) != 3 || got[0] != "alice" || got[1] != "agent-bus" || got[2] != "Bob.s-1_x" {
 		t.Fatalf("got %q", got)
 	}
+	room := FilterNames([]string{"alice@standup", "a@b@c", "@x", "x@", "bob@bad room", "carol@r.1-x", "evil@a\nb"})
+	if len(room) != 2 || room[0] != "alice@standup" || room[1] != "carol@r.1-x" {
+		t.Fatalf("room senders: %q", room)
+	}
 	for _, in := range [][]string{nil, {}, {"\n"}, {"a/b"}} {
 		if out := FilterNames(in); out == nil || len(out) != 0 {
 			t.Fatalf("FilterNames(%q) = %#v, want empty non-nil", in, out)

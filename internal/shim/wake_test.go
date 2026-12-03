@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/client"
 	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
@@ -567,5 +568,73 @@ func TestUnsubscribedNoNameStillReplyNoName(t *testing.T) {
 	}
 	if st := statusOf(t, e.w.Path()); st.Subscribed {
 		t.Fatalf("status: %+v", st)
+	}
+}
+
+// roomPeer joins room as another account and returns its client and token.
+func (e *wakeEnv) roomPeer(name, room string) (*client.Client, string) {
+	e.t.Helper()
+	c := e.tb.newClient(e.tb.user(name))
+	tok, _, err := c.CreateSession(bg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := c.JoinRoom(bg, tok, protocol.JoinRoomRequest{Room: room}); err != nil {
+		e.t.Fatal(err)
+	}
+	return c, tok
+}
+
+func TestSessionInARoomWithoutANameKeepsTheWaitArmedAndOnlyWakingPostsFireIt(t *testing.T) {
+	e := newWakeEnv(t, WakeOptions{})
+	tok, err := e.sess.Ensure(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tb.c.JoinRoom(bg, tok, protocol.JoinRoomRequest{Room: "standup", Wake: protocol.WakeNormal}); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually(func(s Snapshot) bool { return s.Room == "standup" })
+	if st := statusOf(t, e.w.Path()); st.Named || !st.InRoom {
+		t.Fatalf("status: %+v", st)
+	}
+	peer, ptok := e.roomPeer("roompeer", "standup")
+	e.eventually(func(s Snapshot) bool { return rowsWithKind(s, protocol.KindRoomJoined) == 1 })
+	e.commitAll()
+
+	c, br := dial(t, e.w.Path(), "WAIT")
+	noReply(t, c, br, 400*time.Millisecond) // no name, but in a room: still armed
+	if !e.w.Armed() {
+		t.Fatal("the wait should be armed")
+	}
+	// A normal-level member is not woken by an info post.
+	if _, err := peer.Post(bg, ptok, protocol.PostRequest{Kind: "info", Text: "fyi"}); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually(func(s Snapshot) bool { return rowsWithKind(s, protocol.KindRoomPost) == 1 })
+	noReply(t, c, br, 500*time.Millisecond)
+	// A request to the room wakes it, and the sender label is account@room.
+	if _, err := peer.Post(bg, ptok, protocol.PostRequest{Kind: "request", Text: "please decide"}); err != nil {
+		t.Fatal(err)
+	}
+	line, err := readLine(c, br, 3*time.Second)
+	if err != nil {
+		t.Fatalf("not woken by the request: %v", err)
+	}
+	var r protocol.WaitReply
+	json.Unmarshal([]byte(line), &r)
+	if r.Status != protocol.WaitPending || r.Count != 1 || len(r.From) != 1 || r.From[0] != "roompeer@standup" {
+		t.Fatalf("reply %+v", r)
+	}
+}
+
+func TestSessionWithNeitherNameNorRoomStillGetsTheNewNoNameReason(t *testing.T) {
+	e := newWakeEnv(t, WakeOptions{})
+	if _, err := e.sess.Ensure(bg); err != nil {
+		t.Fatal(err)
+	}
+	r := waitReply(t, e.w.Path(), 3*time.Second)
+	if r.Status != protocol.WaitNoName || !strings.Contains(r.Reason, "sits in no room") || !strings.Contains(r.Reason, "room_join") {
+		t.Fatalf("reply: %+v", r)
 	}
 }

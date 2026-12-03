@@ -69,6 +69,7 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { store.Close() })
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store.SetLogger(quiet)
+	store.SetAttachments(filepath.Join(t.TempDir(), "attachments"), protocol.DefaultMaxAttachmentBytes)
 	h := &harness{t: t, store: store, creds: map[string]string{}}
 	inner := broker.NewServer(store, broker.NewTracker(nil), quiet).Handler()
 	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -568,7 +569,7 @@ func TestTwoUsersSeeEachOthersAccountAndAdminToolsAreHostmasterOnly(t *testing.T
 		}
 	}
 	boss := startShimWith(t, h.client(h.bossCred), "M", shim.WakeOptions{}, nil, true)
-	if tools := listTools(t, boss); !tools["admin_approve"] || !tools["admin_subscribe"] || len(tools) != 11 {
+	if tools := listTools(t, boss); !tools["admin_approve"] || !tools["admin_subscribe"] || !tools["room_join"] || len(tools) != 17 {
 		t.Fatalf("hostmaster tools: %v", tools)
 	}
 }

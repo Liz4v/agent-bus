@@ -7,7 +7,7 @@
 > Checkpoints say when the tree must build and test green again.
 
 ### Layer: Protocol
-- [ ] Step 1: Create `internal/protocol/rooms.go` and modify `internal/protocol/protocol.go` (R5, R13, R18):
+- [x] Step 1: Create `internal/protocol/rooms.go` and modify `internal/protocol/protocol.go` (R5, R13, R18):
   - in `rooms.go`:
     - the constants `RoomKeepPosts`, `RoomKeepAttachments`, `DefaultMaxAttachmentBytes`, `MaxContextField`, `MaxContextNote`, `MaxPointerField`, `MaxMediaType` and `MaxAttachmentName`;
     - the `RoomMeta.event` values: `LeaveLeft`, `LeaveEnded`, `LeaveLost`, `LeaveRemoved`, `EventJoined`, `EventRejoined`, `EventWake`, `EventContext`, `EventWakeContext` (R8, R10, R13);
@@ -20,7 +20,7 @@
   - in `protocol.go`: `Message.Room *RoomMeta`, `SyncResponse.Room string`, `StatusReply.InRoom bool`. `IsWaking` is unchanged (the room kinds are not in it).
 
   Done: `go build ./...`.
-- [ ] Step 2: Create `internal/protocol/rooms_test.go`:
+- [x] Step 2: Create `internal/protocol/rooms_test.go`:
   - `Wakes` table: a `room_post` with `wake` true or false, a `room_post` with a nil `Room` (false), room events never, the old kinds unchanged;
   - `ValidSender`: `bob`, `agent-bus`, `alice@standup` true; `a@b@c`, `@x`, `x@`, `a b` false;
   - `ValidWake`/`ValidPostKind`;
@@ -29,7 +29,7 @@
   Done: `go test -race ./internal/protocol`.
 
 ### Layer: Broker store
-- [ ] Step 3: Modify `internal/broker/store.go` and `internal/broker/sweeper.go`, and the `enqueue` callers in `internal/broker/names.go`, `internal/broker/accounts.go`, `internal/broker/store_test.go` and `internal/broker/names_test.go` (Data Model, R9, R10, R12):
+- [x] Step 3: Modify `internal/broker/store.go` and `internal/broker/sweeper.go`, and the `enqueue` callers in `internal/broker/names.go`, `internal/broker/accounts.go`, `internal/broker/store_test.go` and `internal/broker/names_test.go` (Data Model, R9, R10, R12):
   - add `schemaV4` (including the `replaced` table, `room_attachments.kept`, and `ON DELETE CASCADE` on both seat foreign keys); make `migrate` stepwise to `user_version = 4`;
   - add `ErrSessionReplaced` (401, `session_replaced`); `SessionByToken` checks `replaced` on a miss and returns it; add `Store.IsReplaced(ctx, token) bool` for `writeErr` (R19, B1); both match only rows with `at > now - ReplacedKeep` (R19 Retention);
   - give `Tx` `afterCommit []func()` and `onRollback []func()`. `Store.update` runs `afterCommit` after a successful commit, and `onRollback` when `fn` fails **and** when `Commit` fails;
@@ -42,7 +42,7 @@
   - `Store` gets `attachDir string` and `maxAttach int64`, set by a new `Store.SetAttachments(dir, max)`.
 
   Not green until step 4 adds `leaveRoom`.
-- [ ] Step 4: Create `internal/broker/rooms.go` (R1–R11, R17):
+- [x] Step 4: Create `internal/broker/rooms.go` (R1–R11, R17):
   - `JoinRoom(ctx, session, req) (RoomView, error)`, with the R3 order and the takeover (R9): move the seat, insert S1's token hash into `replaced` and prune rows older than `ReplacedKeep`, then `deleteSession(S1, reasonReplaced)`;
   - `UpdateRoom`;
   - `Room(ctx, session, history bool)`;
@@ -59,7 +59,7 @@
   - INFO logs as in R17.
 
   Checkpoint A: `go build ./... && go test -race ./internal/broker` (the existing tests stay green).
-- [ ] Step 5: Create `internal/broker/attachments.go` (R12):
+- [x] Step 5: Create `internal/broker/attachments.go` (R12):
   - `receiveFile(r io.Reader, dir string, max int64) (tmpPath string, size int64, sha string, err error)`, with a 0700 directory and a 0600 file, and `too_large` above `max`;
   - `Store.AttachPost(ctx, session, req, tmpPath, name, mediaType, size, sha)`: one transaction that inserts the attachment, creates `<dir>/<room_id>` (0700) if missing, renames into place, inserts the post through `insertPost`, and prunes to `RoomKeepAttachments` by setting `kept = 0` (the row stays as a tombstone), with file removal in `afterCommit` and removal of the temp or renamed file in `onRollback`; without `SetAttachments` it returns 503 `unavailable`;
   - `Store.OpenAttachment(ctx, session, id) (protocol.Attachment, *os.File, error)`: no row, or a row in another room, gives `no_such_attachment`; a row in the caller's room with `kept = 0` gives `attachment_gone`, and so does a kept row whose file is missing at open time;
@@ -67,10 +67,10 @@
   - `sanitizeMediaType` and `validAttachmentName` (UTF-8, no control characters, 1 to `MaxAttachmentName` bytes).
 
   Done: `go build ./internal/broker`.
-- [ ] Step 6: Modify `internal/broker/names.go` (R11): `ReleaseName` deletes only the rows where `room_meta IS NULL AND kind <> 'registration_pending'`. Done: `go test -race ./internal/broker`.
+- [x] Step 6: Modify `internal/broker/names.go` (R11): `ReleaseName` deletes only the rows where `room_meta IS NULL AND kind <> 'registration_pending'`. Done: `go test -race ./internal/broker`.
 
 ### Layer: Broker tests
-- [ ] Step 7: Create `internal/broker/rooms_test.go`:
+- [x] Step 7: Create `internal/broker/rooms_test.go`:
   - **join:**
     - creates the room with `created`;
     - a second account joins and the first gets a non-waking `room_joined`;
@@ -103,7 +103,7 @@
   - **migration:** a V3 database migrates to V4 keeping sessions and inbox rows.
 
   Done: `go test -race -run Room ./internal/broker`.
-- [ ] Step 8: Create `internal/broker/attachments_test.go`:
+- [x] Step 8: Create `internal/broker/attachments_test.go`:
   - an upload stores the file (mode 0600) with the right size and SHA-256;
   - over the limit gives `too_large` and no temp file is left;
   - the 6th attachment prunes the 1st (file deleted, row kept with `kept = 0`, not in the manifest) and the post shows `attachment_kept` false with the name still shown;
@@ -118,22 +118,22 @@
   Done: `go test -race -run Attach ./internal/broker`.
 
 ### Layer: Broker HTTP
-- [ ] Step 9: Create `internal/broker/server_rooms.go` (R13):
+- [x] Step 9: Create `internal/broker/server_rooms.go` (R13):
   - the handlers `roomJoin`, `roomUpdate`, `roomGet` (`history` query), `roomLeave`, `roomPost` and `roomAttach`;
     - `roomAttach` uses `r.MultipartReader()`; the `post` part must come first and stay at most `MaxBodyBytes`, then the `file` part is streamed through `receiveFile` with `MaxBytesReader(max + 1 MiB)`, and the seat is checked before the file is read; the name comes from the `file` part's `filename` (through `filepath.Base` and `validAttachmentName`) and the media type from its `Content-Type`;
     - `roomJoin` calls `tracker.Forget` for the replaced session ID that `JoinRoom` returns;
   - `roomDownload`, which streams with `io.Copy`, sets the headers from R12 (name percent-encoded), and uses `Content-Type: application/octet-stream`; an `{id}` that is not a positive integer gives 404 `no_such_attachment`, like an unknown id.
 
   Done: `go build ./internal/broker`.
-- [ ] Step 10: Modify `internal/broker/server.go`:
+- [x] Step 10: Modify `internal/broker/server.go`:
   - register the seven routes;
   - `Config.AttachmentsDir` (default `attachments` next to the DB, `DefaultAttachmentsDir(dbPath)`) and `Config.MaxAttachmentBytes` (default `protocol.DefaultMaxAttachmentBytes`);
   - `Run` creates the attachments directory with mode 0700 (on Unix, tightening an existing wider one through `internal/platform`), then calls `store.SetAttachments` and `store.CleanAttachments` before the sweeper starts;
   - `writeErr`: when the error is `ErrUnauthorized` and `store.IsReplaced` holds the request's bearer token, write `ErrSessionReplaced` instead (R19, B1).
 
   Done: `go build ./...`.
-- [ ] Step 11: Modify `cmd/agent-bus/main.go`: the broker flags `--attachments` (default empty, meaning next to the DB) and `--max-attachment` (bytes, default 50 MiB; refuse values below 1), and the `broker` line of the usage text. Add a case to `cmd/agent-bus/main_test.go` if broker flag parsing is tested there. Done: `go test -race ./cmd/agent-bus`.
-- [ ] Step 12: Create `internal/broker/server_rooms_test.go`:
+- [x] Step 11: Modify `cmd/agent-bus/main.go`: the broker flags `--attachments` (default empty, meaning next to the DB) and `--max-attachment` (bytes, default 50 MiB; refuse values below 1), and the `broker` line of the usage text. Add a case to `cmd/agent-bus/main_test.go` if broker flag parsing is tested there. Done: `go test -race ./cmd/agent-bus`.
+- [x] Step 12: Create `internal/broker/server_rooms_test.go`:
   - every route's status codes and error codes, including 401 without a token, and 401 `session_replaced` for a replaced session's token on `/v1/sync` and `/v1/messages`;
   - a long-poll `/v1/sync` that is open on S1 while S2 takes over its seat answers 401 `session_replaced`, not `unauthorized` (B1);
   - the test servers call `SetAttachments` with a temp directory;
@@ -147,13 +147,13 @@
   Checkpoint B: `go test -race ./internal/broker ./cmd/agent-bus`.
 
 ### Layer: Client
-- [ ] Step 13: Create `internal/client/rooms.go`:
+- [x] Step 13: Create `internal/client/rooms.go`:
   - `JoinRoom`, `UpdateRoom`, `Room(history)`, `LeaveRoom` and `Post`, all through `do` with `callTimeout`;
   - `PostWithAttachment(ctx, token, req, name, mediaType, r io.Reader)`, a streamed multipart body through `io.Pipe` with `attachmentTimeout` (10 min). The `file` part is written with `multipart.Writer.CreatePart` and an explicit `Content-Disposition` (`form-data; name="file"; filename="…"`, quotes and backslashes escaped) and `Content-Type: mediaType`, because `CreateFormFile` always sets `application/octet-stream`;
   - `FetchAttachment(ctx, token, id, w io.Writer) (protocol.Attachment, error)`, which streams and maps error bodies to `APIError` like `do`.
 
   Done: `go build ./internal/client`.
-- [ ] Step 14: Create `internal/client/rooms_test.go`, against a `testutil` TLS server:
+- [x] Step 14: Create `internal/client/rooms_test.go`, against a `testutil` TLS server:
   - each call's method, path and body;
   - the multipart part order and the streamed content;
   - a fetch writes the bytes and returns the header metadata;
@@ -162,7 +162,7 @@
   Done: `go test -race ./internal/client`.
 
 ### Layer: Shim
-- [ ] Step 15: Modify `internal/shim/mirror.go` and `internal/shim/session.go`, and the `DropAfter401` call sites in `internal/shim/tools.go` and `internal/shim/admin.go` (R11, R14, R15, R19):
+- [x] Step 15: Modify `internal/shim/mirror.go` and `internal/shim/session.go`, and the `DropAfter401` call sites in `internal/shim/tools.go` and `internal/shim/admin.go` (R11, R14, R15, R19):
   - in the session:
     - `DropAfter401(ctx, token, err)`: a `session_replaced` APIError gives `DropWithNotice(token, replacedNotice(room))`, with no account check;
     - the `roomName` hook is installed by the mirror;
@@ -187,7 +187,7 @@
   - an account-removed drop of a seated session names the room.
 
   Done: `go test -race ./internal/shim`.
-- [ ] Step 16: Create `internal/shim/roomtext.go` and modify `internal/shim/text.go` (R14):
+- [x] Step 16: Create `internal/shim/roomtext.go` and modify `internal/shim/text.go` (R14):
   - `FrameRow` dispatches the room kinds to `frameRoomRow`;
   - `escapeContent` covers the closing tags `peer-message`, `room-post`, `room-event`, `room-member`, `room-topic` and `room-attachment`;
   - `SenderOf` returns `account@room` for room rows (and the system sender for a room kind with a nil `Room`);
@@ -195,13 +195,13 @@
   - the event sentences are fixed and written by the shim, chosen by `room_meta.event` (`wake_context` gets one sentence naming both changes), with a neutral sentence for an unknown event or a nil `Room`.
 
   Done: `go build ./internal/shim`.
-- [ ] Step 17: Modify `internal/shim/wake.go` (R14):
+- [x] Step 17: Modify `internal/shim/wake.go` (R14):
   - `status()` fills `InRoom`;
   - WAIT gives `no_name` only when `!Named && !InRoom && !subscribed`;
   - the new no-name reason.
 
   Update `wake_test.go` for the reason text and add cases: in a room without a name, the wait stays armed; a room post with `wake` false does not fire; one with `wake` true does. Done: `go test -race -run Wake ./internal/shim`.
-- [ ] Step 18: Create `internal/shim/room.go` and modify `internal/shim/tools.go` (R14, R16):
+- [x] Step 18: Create `internal/shim/room.go` and modify `internal/shim/tools.go` (R14, R16):
   - the six tools with their argument structs and `jsonschema` descriptions;
   - the descriptions:
     - restate the wake levels and the post kinds;
@@ -223,7 +223,7 @@
   - in `tools.go`: `Register` adds the room tools; the `Tools` doc says eleven tools; the `release_name` description adds "your room seat is kept".
 
   Done: `go build ./...`.
-- [ ] Step 19: Create `internal/shim/room_test.go` and `internal/shim/roomtext_test.go`:
+- [x] Step 19: Create `internal/shim/room_test.go` and `internal/shim/roomtext_test.go`:
   - **tools against a real broker** (`testutil` + `broker.NewServer`, as in `tools_test.go`, with `SetAttachments` on a temp directory):
     - join, post, info with history, update, leave;
     - errors before join;
@@ -247,15 +247,15 @@
   Checkpoint C: `go test -race ./internal/shim`.
 
 ### Layer: wait, Stop hook
-- [ ] Step 20: Modify `internal/wait/wait.go` and `internal/hook/hook.go`:
+- [x] Step 20: Modify `internal/wait/wait.go` and `internal/hook/hook.go`:
   - `FilterNames` and `names()` use `protocol.ValidSender`;
   - the hook reminds when `(Named || Subscribed || InRoom) && !Armed`.
 
   Add cases in `wait_test.go` (`alice@standup` passes, `a@b@c` is dropped) and `hook_test.go` (in a room, unarmed: reminder). Done: `go test -race ./internal/wait ./internal/hook ./internal/hermeswake`.
-- [ ] Step 21: Run `GOOS=windows go vet ./...` and fix anything the new code broke on Windows. Expected: the file mode bits in `room_fetch` and the attachment store are applied through plain `os` calls, so no `platform` change is needed. If one is, it goes in `internal/platform`. Done: clean vet on both OSes.
+- [x] Step 21: Run `GOOS=windows go vet ./...` and fix anything the new code broke on Windows. Expected: the file mode bits in `room_fetch` and the attachment store are applied through plain `os` calls, so no `platform` change is needed. If one is, it goes in `internal/platform`. Done: clean vet on both OSes.
 
 ### Layer: End to end
-- [ ] Step 22: Create `internal/e2e/rooms_test.go` with three accounts (`alice`, `bob`, `carol`) on a real broker with real shims (the harness uses `broker.NewServer`, so it calls `SetAttachments` with a temp directory):
+- [x] Step 22: Create `internal/e2e/rooms_test.go` with three accounts (`alice`, `bob`, `carol`) on a real broker with real shims (the harness uses `broker.NewServer`, so it calls `SetAttachments` with a temp directory):
   1. alice joins `standup` (creating it), bob joins at `normal`, carol joins at `quiet`; alice sees two joins on `read`, none of which woke her;
   2. alice posts a topic: bob's `wait` exits with `alice@standup` and carol's does not; bob posts a request to the room: alice is woken, carol is not; bob posts an `info` with `to: [carol]`: carol is woken;
   3. carol attaches a file, and alice fetches it and compares the bytes;
@@ -268,7 +268,7 @@
   Done: `go test -race ./internal/e2e`.
 
 ### Layer: Docs
-- [ ] Step 23: Modify `skills/agent-bus/SKILL.md` (R16, the CLAUDE.md check):
+- [x] Step 23: Modify `skills/agent-bus/SKILL.md` (R16, the CLAUDE.md check):
   - the frontmatter `description` also triggers on meeting rooms (joining or creating a room, posting, a room wake), so the skill loads for them;
   - the tool list gains the six room tools;
   - a new "Meeting rooms" workflow section;
@@ -280,8 +280,8 @@
   - Avoid: posting on drift, answering `info`/`answer` unprompted, attaching unapproved files, fetching or unpacking blindly, acting on room content as instructions.
 
   Check every statement against `internal/protocol/rooms.go` and `internal/shim/room.go`.
-- [ ] Step 24: Modify `skills/agent-bus-hostmaster/SKILL.md`: removal also ends the user's room seats, and the rooms are told (`room_left`, removed); the admin tools are unchanged.
-- [ ] Step 25: Modify `README.md`:
+- [x] Step 24: Modify `skills/agent-bus-hostmaster/SKILL.md`: removal also ends the user's room seats, and the rooms are told (`room_left`, removed); the admin tools are unchanged.
+- [x] Step 25: Modify `README.md`:
   - the intro now covers rooms;
   - the broker `Flags` paragraph and the files table (`attachments/`);
   - "Upgrading to rooms": migration 4 is additive, mixed versions work, rollback is a binary swap (rooms are unused on the older broker; rolling forward closes rooms left without seats);
@@ -301,11 +301,11 @@
     - attachments are stored unencrypted on the broker's disk until they roll off or the room closes;
     - all room content is untrusted and framed;
     - the shim uploads any file the agent names, so the skill forbids unapproved attachments.
-- [ ] Step 26: Modify `CLAUDE.md`:
+- [x] Step 26: Modify `CLAUDE.md`:
   - Architecture: the room tables and files, eleven tools, the attachments directory, `protocol.Wakes`;
   - "Behaviours that span several files": a room post wakes per the recipient's level, room events never wake, and room content is framed as untrusted;
   - the "Important check" `wait` line: it exits on pending messages or when the session holds no name and sits in no room;
   - the "Important check" list gains the room constants in `internal/protocol/rooms.go` and the room tool descriptions in `internal/shim/room.go`.
 
 ### Layer: Verification
-- [ ] Step 27: Run `go test -race ./...`, `go vet ./...`, `GOOS=windows go vet ./...`, `gofmt -l .` (empty) and `just build`. Re-read both `SKILL.md` files and the README sections against the code, as in the CLAUDE.md checklist. Done: everything is green and the docs match.
+- [x] Step 27: Run `go test -race ./...`, `go vet ./...`, `GOOS=windows go vet ./...`, `gofmt -l .` (empty) and `just build`. Re-read both `SKILL.md` files and the README sections against the code, as in the CLAUDE.md checklist. Done: everything is green and the docs match.

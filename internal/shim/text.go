@@ -31,17 +31,26 @@ func ValidateName(arg, name string) error {
 	return nil
 }
 
-var closeTagRE = regexp.MustCompile(`(?i)<(\s*/\s*peer-message\s*>)`)
+var closeTagRE = regexp.MustCompile(`(?i)<(\s*/\s*(?:peer-message|room-post|room-event|room-member|room-topic|room-attachment)\s*>)`)
 
-// escapeContent neutralises any closing tag inside message content.
+// escapeContent neutralises the closing tag of every element the shim frames
+// peer content in, so content cannot end its own element.
 func escapeContent(s string) string { return closeTagRE.ReplaceAllString(s, "&lt;$1") }
 
 var attrEscaper = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;")
 
 func escapeAttr(s string) string { return attrEscaper.Replace(s) }
 
-// SenderOf returns the name to show for a row: "agent-bus" when it has none.
+// SenderOf returns the name to show for a row: account@room for a room row,
+// "agent-bus" when it has no sender.
 func SenderOf(m protocol.Message) string {
+	if m.Room != nil && isRoomKind(m.Kind) {
+		account := protocol.SystemSender
+		if m.FromAccount != nil {
+			account = *m.FromAccount
+		}
+		return account + "@" + m.Room.Room
+	}
 	if m.From == nil {
 		return protocol.SystemSender
 	}
@@ -88,6 +97,9 @@ func body(m protocol.Message) string {
 // first-contact text row also gets the first-contact attribute and the fixed
 // FirstContactNote ahead of the content (N14).
 func FrameRow(m protocol.Message) string {
+	if isRoomKind(m.Kind) {
+		return frameRoomRow(m)
+	}
 	account := ""
 	if m.FromAccount != nil {
 		account = fmt.Sprintf(` account="%s"`, escapeAttr(*m.FromAccount))

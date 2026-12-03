@@ -75,13 +75,48 @@ func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 func (c *Client) do(ctx context.Context, token, method, path string, in, out any, timeout time.Duration) error {
 	var body io.Reader
+	ctype := ""
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
 			return err
 		}
 		body = bytes.NewReader(b)
+		ctype = "application/json"
 	}
+	return c.send(ctx, token, method, path, body, ctype, out, timeout)
+}
+
+// apiError maps an error response onto an APIError.
+func (c *Client) apiError(resp *http.Response, data []byte) *APIError {
+	var eb protocol.ErrorBody
+	ae := &APIError{Broker: c.base, Status: resp.StatusCode}
+	if json.Unmarshal(data, &eb) == nil && eb.Error.Code != "" {
+		ae.Code, ae.Message = eb.Error.Code, eb.Error.Message
+	} else {
+		ae.Code, ae.Message = "http_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(data))
+		if ae.Message == "" {
+			ae.Message = resp.Status
+		}
+	}
+	return ae
+}
+
+// transportErr maps a failure of http.Client.Do.
+func (c *Client) transportErr(ctx context.Context, err error) error {
+	var pe *PinError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("broker %s: %w", c.base, ctx.Err())
+	}
+	return fmt.Errorf("broker %s unreachable: %w", c.base, err)
+}
+
+// send performs one request with an already built body and decodes a JSON
+// answer into out.
+func (c *Client) send(ctx context.Context, token, method, path string, body io.Reader, ctype string, out any, timeout time.Duration) error {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -91,22 +126,15 @@ func (c *Client) do(ctx context.Context, token, method, path string, in, out any
 	if err != nil {
 		return fmt.Errorf("broker %s: %w", c.base, err)
 	}
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		var pe *PinError
-		if errors.As(err, &pe) {
-			return pe
-		}
-		if ctx.Err() != nil {
-			return fmt.Errorf("broker %s: %w", c.base, ctx.Err())
-		}
-		return fmt.Errorf("broker %s unreachable: %w", c.base, err)
+		return c.transportErr(ctx, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
@@ -114,17 +142,7 @@ func (c *Client) do(ctx context.Context, token, method, path string, in, out any
 		return fmt.Errorf("broker %s: reading response: %w", c.base, err)
 	}
 	if resp.StatusCode >= 300 {
-		var eb protocol.ErrorBody
-		ae := &APIError{Broker: c.base, Status: resp.StatusCode}
-		if json.Unmarshal(data, &eb) == nil && eb.Error.Code != "" {
-			ae.Code, ae.Message = eb.Error.Code, eb.Error.Message
-		} else {
-			ae.Code, ae.Message = "http_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(data))
-			if ae.Message == "" {
-				ae.Message = resp.Status
-			}
-		}
-		return ae
+		return c.apiError(resp, data)
 	}
 	if len(data) == 0 && resp.StatusCode != http.StatusNoContent {
 		// Every broker success carries a JSON body except 204. An empty 2xx

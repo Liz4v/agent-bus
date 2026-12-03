@@ -66,13 +66,13 @@ func Run(ctx context.Context, socket string, stdout, stderr io.Writer) int {
 	return ExitNothing
 }
 
-// FilterNames returns only the well-formed session names (and the system
-// sender), so nothing a peer controls beyond the broker's name rules gets
-// through. The result is never nil.
+// FilterNames returns only the well-formed sender labels (a name, the system
+// sender, or account@room for a room post), so nothing a peer controls beyond
+// the broker's name rules gets through. The result is never nil.
 func FilterNames(from []string) []string {
 	out := []string{}
 	for _, n := range from {
-		if protocol.ValidName(n) || n == protocol.SystemSender {
+		if protocol.ValidSender(n) {
 			out = append(out, n)
 		}
 	}

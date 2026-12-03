@@ -240,18 +240,19 @@ func run(env Env) error {
 			st.Count, names(st.From)))
 	case st.Error != nil:
 		return nil // fail open: the broker is unreachable and nothing is unread locally
-	case (st.Named || st.Subscribed) && !st.Armed && !taskRunning:
+	case (st.Named || st.Subscribed || st.InRoom) && !st.Armed && !taskRunning:
 		return emit(env, "agent-bus: wake is not armed; run the command from wake_command in the background so peers can wake this session.")
 	}
 	return nil
 }
 
-// names keeps only well-formed session names (or agent-bus), so nothing a peer
+// names keeps only well-formed sender labels (a name, agent-bus or
+// account@room), so nothing a peer
 // controls beyond the broker's name rules reaches the agent's context.
 func names(from []string) string {
 	var out []string
 	for _, l := range from {
-		if protocol.ValidName(l) || l == protocol.SystemSender {
+		if protocol.ValidSender(l) {
 			out = append(out, l)
 		}
 	}

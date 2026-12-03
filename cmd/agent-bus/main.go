@@ -34,6 +34,7 @@ const usage = `usage: agent-bus <command> [flags]
 commands:
   broker      run the broker (HTTPS):       --listen :7700 --db /var/lib/agent-bus/agent-bus.db
               [--key <broker-key.pem>] [--control <control.sock>]
+              [--attachments <dir>] [--max-attachment <bytes>]
   broker recover      print a fresh claim or recovery code (run on the broker host, as root)
   broker fingerprint  print the broker's key fingerprint (run on the broker host, as root)
               (both take --control <control.sock>)
@@ -202,11 +203,18 @@ func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	db := fs.String("db", defaultDB, "SQLite database path")
 	key := fs.String("key", "", "broker key file (default broker-key.pem next to the database)")
 	control := fs.String("control", "", "host-side control socket (default control.sock next to the database)")
+	attachments := fs.String("attachments", "", "directory for meeting-room attachment files (default attachments next to the database)")
+	maxAttach := fs.Int64("max-attachment", protocol.DefaultMaxAttachmentBytes, "largest attachment accepted, in bytes")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if *maxAttach < 1 {
+		fmt.Fprintln(stderr, "agent-bus broker: --max-attachment must be at least 1 byte")
+		return 2
+	}
 	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
-	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control, Log: log}); err != nil {
+	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control,
+		AttachmentsDir: *attachments, MaxAttachmentBytes: *maxAttach, Log: log}); err != nil {
 		fmt.Fprintf(stderr, "agent-bus broker: %v\n", err)
 		return 1
 	}

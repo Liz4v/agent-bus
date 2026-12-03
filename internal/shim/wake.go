@@ -399,7 +399,7 @@ func (w *Wake) subscribed(sum Summary) bool { return sum.AdminSubscribed || w.se
 func (w *Wake) status() protocol.StatusReply {
 	sum := w.m.Summary()
 	r := protocol.StatusReply{Count: sum.Count, From: sum.From, Named: sum.Named, Armed: w.Armed(), Cursor: sum.Cursor,
-		Subscribed: w.subscribed(sum)}
+		Subscribed: w.subscribed(sum), InRoom: sum.InRoom}
 	if r.From == nil {
 		r.From = []string{}
 	}
@@ -444,7 +444,7 @@ func (w *Wake) handleWait(c net.Conn, br *bufio.Reader) {
 			}
 			continue // read during the debounce window: stay quiet
 		}
-		if !sum.Named && !w.subscribed(sum) {
+		if !sum.Named && !sum.InRoom && !w.subscribed(sum) {
 			w.reply(c, protocol.WaitReply{Status: protocol.WaitNoName, Reason: w.noNameReason()})
 			return
 		}
@@ -461,10 +461,10 @@ func (w *Wake) handleWait(c net.Conn, br *bufio.Reader) {
 
 // noNameReason explains why there is nothing to wait for: a pending one-time
 // notice (the session was dropped) wins, otherwise the session simply holds no
-// name (it never claimed one, or released it).
+// name and sits in no room (it never claimed one, or released it).
 func (w *Wake) noNameReason() string {
 	if n := w.sess.PeekNotice(); n != "" {
 		return n
 	}
-	return "this session holds no agent-bus name; call claim_name first"
+	return "this session holds no agent-bus name and sits in no room; call claim_name or room_join first"
 }

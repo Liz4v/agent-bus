@@ -321,7 +321,7 @@ func TestReleaseNameTellsPartnersAndDiscardsPeerRows(t *testing.T) {
 	// An admin row on alice's inbox belongs to the hostmaster subscription, not
 	// to her name, so release must keep it (N10).
 	if err := s.update(bg, func(tx *Tx) error {
-		return tx.enqueue(a, nil, nil, protocol.KindRegistrationPending, "newcomer", false)
+		return tx.enqueue(a, nil, nil, protocol.KindRegistrationPending, "newcomer", false, nil)
 	}); err != nil {
 		t.Fatal(err)
 	}

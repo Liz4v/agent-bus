@@ -40,6 +40,8 @@ type Snapshot struct {
 	Cursor  int64 // read cursor, taken under the same lock as Rows
 	// AdminSubscribed is the broker-confirmed admin subscription of the session.
 	AdminSubscribed bool
+	// Room is the room the session sits in, "" when none.
+	Room string
 }
 
 // Summary is the wake-socket view of the mirror (D7).
@@ -47,6 +49,7 @@ type Summary struct {
 	Count  int      // unread rows of waking kinds
 	From   []string // sender names of those rows, de-duplicated
 	Named  bool     // the session holds a name
+	InRoom bool     // the session sits in a meeting room
 	Health error
 	Cursor int64 // read cursor; changes after a read
 	// AdminSubscribed is the broker-confirmed admin subscription of the session.
@@ -71,6 +74,7 @@ type Mirror struct {
 	version  int64
 	rows     []protocol.Message
 	name     string
+	room     string
 	health   error
 	adminSub bool
 
@@ -90,7 +94,15 @@ type Mirror struct {
 func NewMirror(sess *Session, cfg MirrorConfig) *Mirror {
 	m := &Mirror{sess: sess, c: sess.Client(), cfg: cfg.withDefaults(), changed: make(chan struct{})}
 	sess.SetCallbacks(m.start, m.drop, m.dropped)
+	sess.SetRoomName(m.roomName)
 	return m
+}
+
+// roomName returns the room the session sits in, "" when none.
+func (m *Mirror) roomName() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.room
 }
 
 // notifyLocked wakes everything waiting on the mirror. Callers hold m.mu.
@@ -109,7 +121,7 @@ func (m *Mirror) Changed() <-chan struct{} {
 // resetLocked empties the mirror and its cursors.
 func (m *Mirror) resetLocked() {
 	m.cursor, m.after, m.version = 0, 0, 0
-	m.rows, m.name, m.health = nil, "", nil
+	m.rows, m.name, m.room, m.health = nil, "", "", nil
 	m.adminSub = false
 }
 
@@ -158,9 +170,9 @@ func (m *Mirror) haltLocked() {
 func (m *Mirror) drop() DropReport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rep := DropReport{HadState: m.name != "" || len(m.rows) > 0, Name: m.name}
+	rep := DropReport{HadState: m.name != "" || m.room != "" || len(m.rows) > 0, Name: m.name, Room: m.room}
 	for _, r := range m.rows {
-		if protocol.IsWaking(r.Kind) {
+		if protocol.Wakes(r) {
 			rep.UnreadCount++
 			rep.UnreadLabels = append(rep.UnreadLabels, SenderOf(r))
 		}
@@ -203,6 +215,7 @@ func (m *Mirror) Snapshot() Snapshot {
 		Running: m.running,
 		Rows:    append([]protocol.Message(nil), m.rows...),
 		Name:    m.name,
+		Room:    m.room,
 		Health:  m.health,
 		Cursor:  m.cursor,
 
@@ -231,7 +244,7 @@ func (m *Mirror) Summary() Summary {
 	var sum Summary
 	seen := map[string]bool{}
 	for _, r := range s.Rows {
-		if !protocol.IsWaking(r.Kind) {
+		if !protocol.Wakes(r) {
 			continue
 		}
 		sum.Count++
@@ -241,6 +254,7 @@ func (m *Mirror) Summary() Summary {
 		}
 	}
 	sum.Named = s.Name != ""
+	sum.InRoom = s.Room != ""
 	sum.Health = s.Health
 	sum.Cursor = s.Cursor
 	sum.AdminSubscribed = s.AdminSubscribed
@@ -289,7 +303,7 @@ func (m *Mirror) Commit(gen, maxID int64) {
 
 // DiscardPeerRows drops every local row that belongs to the session's name:
 // everything except registration_pending, which belongs to the hostmaster
-// subscription (N4, N10). release_name calls it after the broker released the
+// subscription, and room rows, which belong to the seat (N4, N10, R11). release_name calls it after the broker released the
 // name, because the broker deleted those rows on its side but the mirror
 // already holds the ones it synced, and later syncs ask only for rows above
 // `after`. The cursor and `after` are unchanged. It also advances the discard
@@ -301,7 +315,25 @@ func (m *Mirror) DiscardPeerRows() {
 	defer m.mu.Unlock()
 	keep := m.rows[:0:0]
 	for _, r := range m.rows {
-		if r.Kind == protocol.KindRegistrationPending {
+		if r.Kind == protocol.KindRegistrationPending || r.Room != nil {
+			keep = append(keep, r)
+		}
+	}
+	m.rows = keep
+	m.discardEpoch++
+	m.kickLocked()
+	m.notifyLocked()
+}
+
+// DiscardRoomRows drops every local room row. room_leave calls it after the
+// broker deleted the session's unread room rows, for the same reason as
+// DiscardPeerRows: it advances the discard epoch and kicks the loop.
+func (m *Mirror) DiscardRoomRows() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keep := m.rows[:0:0]
+	for _, r := range m.rows {
+		if r.Room == nil {
 			keep = append(keep, r)
 		}
 	}
@@ -398,7 +430,7 @@ func (m *Mirror) loop(ctx context.Context, gen int64, token string) {
 		if err != nil {
 			if errors.Is(err, client.ErrUnauthorized) {
 				m.mu.Unlock()
-				m.sess.DropAfter401(ctx, token) // stops this loop, empties the mirror, sets the notice
+				m.sess.DropAfter401(ctx, token, err) // stops this loop, empties the mirror, sets the notice
 				for _, w := range waiters {
 					w.done <- nil // only now: the notice is visible to whoever wakes
 				}
@@ -455,6 +487,7 @@ func (m *Mirror) applyLocked(resp protocol.SyncResponse) {
 	}
 	m.version = resp.Version
 	m.name = resp.Name
+	m.room = resp.Room
 	m.adminSub = resp.AdminSubscribed
 	m.health = nil
 }

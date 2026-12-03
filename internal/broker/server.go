@@ -5,14 +5,17 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Liz4v/agent-bus/internal/identity"
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 	"github.com/Liz4v/agent-bus/internal/secret"
 )
@@ -51,6 +54,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/name", s.auth(s.releaseName))
 	mux.HandleFunc("POST /v1/messages", s.auth(s.send))
 	mux.HandleFunc("POST /v1/sync", s.auth(s.sync))
+	mux.HandleFunc("POST /v1/room/join", s.auth(s.roomJoin))
+	mux.HandleFunc("POST /v1/room/update", s.auth(s.roomUpdate))
+	mux.HandleFunc("GET /v1/room", s.auth(s.roomGet))
+	mux.HandleFunc("DELETE /v1/room", s.auth(s.roomLeave))
+	mux.HandleFunc("POST /v1/room/posts", s.auth(s.roomPost))
+	mux.HandleFunc("POST /v1/room/attachments", s.auth(s.roomAttach))
+	mux.HandleFunc("GET /v1/room/attachments/{id}", s.auth(s.roomDownload))
 	// The channel routes of older versions: answered before authentication, so
 	// an old shim reads the upgrade message instead of a bare 401.
 	mux.HandleFunc("POST /v1/channels", s.gone)
@@ -131,7 +141,14 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
 
 func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	var be *Error
-	if !errors.As(err, &be) {
+	if errors.As(err, &be) && be.Code == protocol.CodeUnauthorized {
+		// A session can vanish after auth resolved it (a takeover ended it while
+		// its long-poll was open): say so, as auth does for a later request (R19).
+		if tok := bearer(r); tok != "" && s.store.IsReplaced(r.Context(), tok) {
+			be = ErrSessionReplaced
+		}
+	}
+	if be == nil {
 		if r.Context().Err() != nil {
 			// The client went away, or the broker is shutting down. Answer
 			// anyway: returning without a write would make net/http send an
@@ -294,7 +311,12 @@ type Config struct {
 	// ControlPath is the host-side control socket (default control.sock next
 	// to DBPath).
 	ControlPath string
-	Log         *slog.Logger
+	// AttachmentsDir holds room attachment files (default attachments next to
+	// DBPath). MaxAttachmentBytes is the per-file limit (default
+	// protocol.DefaultMaxAttachmentBytes).
+	AttachmentsDir     string
+	MaxAttachmentBytes int64
+	Log                *slog.Logger
 	// SweepInterval overrides the sweeper period (default protocol.SweepInterval).
 	SweepInterval time.Duration
 	// Ready, if set, is called with the bound listen address once the broker
@@ -306,6 +328,31 @@ type Config struct {
 // database.
 func DefaultKeyPath(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), "broker-key.pem")
+}
+
+// DefaultAttachmentsDir returns the default attachments directory next to the
+// database.
+func DefaultAttachmentsDir(dbPath string) string {
+	return filepath.Join(filepath.Dir(dbPath), "attachments")
+}
+
+// ensurePrivateDir creates dir with mode 0700 and, on Unix, tightens an
+// existing one that is wider.
+func ensurePrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if platform.LooseMode(fi) {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
 }
 
 func DefaultControlPath(dbPath string) string {
@@ -363,6 +410,19 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	defer store.Close()
 	store.SetLogger(log)
+	if cfg.AttachmentsDir == "" {
+		cfg.AttachmentsDir = DefaultAttachmentsDir(cfg.DBPath)
+	}
+	if cfg.MaxAttachmentBytes <= 0 {
+		cfg.MaxAttachmentBytes = protocol.DefaultMaxAttachmentBytes
+	}
+	if err := ensurePrivateDir(cfg.AttachmentsDir); err != nil {
+		return fmt.Errorf("attachments directory: %w", err)
+	}
+	store.SetAttachments(cfg.AttachmentsDir, cfg.MaxAttachmentBytes)
+	if err := store.CleanAttachments(ctx); err != nil {
+		return fmt.Errorf("attachments cleanup: %w", err)
+	}
 	tracker := NewTracker(nil)
 	if err := tracker.Init(ctx, store); err != nil {
 		return err

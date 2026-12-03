@@ -418,3 +418,29 @@ func TestNamedUnarmedSessionGetsTheReminderAndAnOldShimStatusIsSilent(t *testing
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestSessionInARoomWithNoNameGetsTheUnarmedReminder(t *testing.T) {
+	sock := statusServer(t, statusJSON(protocol.StatusReply{InRoom: true, Armed: false, From: []string{}}))
+	r := execHook(t, `{}`, ancestry(t, sock, 0o700, "ppid-300"))
+	if !strings.Contains(r.context(t), "wake is not armed") {
+		t.Fatalf("%+v", r)
+	}
+	// A running wait task counts as armed, and an armed one needs no reminder.
+	if r := execHook(t, inputWithTasks("agent-bus wait --socket "+sock), nil); r.stdout != "" {
+		t.Fatalf("running wait task ignored: %+v", r)
+	}
+	armed := statusServer(t, statusJSON(protocol.StatusReply{InRoom: true, Armed: true, From: []string{}}))
+	if r := execHook(t, `{}`, ancestry(t, armed, 0o700, "ppid-301")); r.stdout != "" || r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestRoomSendersReachTheUnreadContext(t *testing.T) {
+	sock := statusServer(t, statusJSON(protocol.StatusReply{
+		Count: 2, From: []string{"alice@standup", "a@b@c", "x@evil room"}, InRoom: true, Armed: true}))
+	r := execHook(t, inputWithTasks("agent-bus wait --socket "+sock), nil)
+	ctx := r.context(t)
+	if !strings.Contains(ctx, "alice@standup") || strings.Contains(ctx, "a@b@c") || strings.Contains(ctx, "evil") {
+		t.Fatalf("context: %q", ctx)
+	}
+}

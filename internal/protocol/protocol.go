@@ -127,6 +127,8 @@ type Message struct {
 	// FirstContact is set on the first text row a session receives from a
 	// given sender session.
 	FirstContact bool `json:"first_contact,omitempty"`
+	// Room carries the room metadata of room rows (nil on plain messages).
+	Room *RoomMeta `json:"room,omitempty"`
 }
 
 type SyncResponse struct {
@@ -137,6 +139,8 @@ type SyncResponse struct {
 	Name string `json:"name"`
 	// AdminSubscribed reports the session's admin notification subscription.
 	AdminSubscribed bool `json:"admin_subscribed,omitempty"`
+	// Room is the room the session sits in, or "" when it sits in none.
+	Room string `json:"room,omitempty"`
 }
 
 // Wake socket protocol (D7). The client sends "WAIT\n" or "STATUS\n" and the
@@ -176,4 +180,5 @@ type StatusReply struct {
 	Error      *string  `json:"error"`
 	Cursor     int64    `json:"cursor"` // read cursor; changes after a read (additive)
 	Subscribed bool     `json:"subscribed"`
+	InRoom     bool     `json:"in_room"`
 }

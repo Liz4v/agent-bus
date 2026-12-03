@@ -178,7 +178,7 @@ func (t *Tools) adminUnsubscribe(ctx context.Context) (*mcp.CallToolResult, tool
 	if tok := t.sess.Token(); tok != "" {
 		if _, err := t.sess.Client().SetAdminSubscription(ctx, tok, false); err != nil {
 			if errors.Is(err, client.ErrUnauthorized) {
-				t.sess.DropAfter401(ctx, tok)
+				t.sess.DropAfter401(ctx, tok, err)
 			} else {
 				return t.fail("The local subscription is off, but the broker could not be told: " + brokerErr(err))
 			}
@@ -330,7 +330,7 @@ func (k *keeper) restore(ctx context.Context) (fatal bool, reason string) {
 		case errors.As(err, &ae) && ae.Status == 403:
 			return true, "this account is no longer the hostmaster."
 		case errors.Is(err, client.ErrUnauthorized):
-			s.DropAfter401(ctx, tok)
+			s.DropAfter401(ctx, tok, err)
 		}
 		return false, err.Error()
 	}

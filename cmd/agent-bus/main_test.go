@@ -2,9 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 )
+
+func TestBrokerRefusesBadMaxAttachment(t *testing.T) {
+	for _, v := range []string{"0", "-5"} {
+		var buf bytes.Buffer
+		if code := runBroker(context.Background(), []string{"--max-attachment", v}, &buf); code != 2 {
+			t.Errorf("--max-attachment %s: exit %d, want 2", v, code)
+		}
+		if !strings.Contains(buf.String(), "max-attachment") {
+			t.Errorf("--max-attachment %s: message %q", v, buf.String())
+		}
+	}
+}
 
 func TestNewLoggerLevels(t *testing.T) {
 	for _, c := range []struct {

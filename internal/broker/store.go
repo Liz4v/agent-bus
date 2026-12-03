@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,6 +44,10 @@ var (
 	ErrPeerLeft    = newErr(http.StatusGone, protocol.CodePeerLeft, "that peer released its name or its session ended; sends to it fail. If someone claims the name later it is a different session")
 	ErrPeerRemoved = newErr(http.StatusGone, protocol.CodePeerRemoved, "that peer's account was removed by the hostmaster; sends to it fail")
 	ErrEmpty       = newErr(http.StatusBadRequest, protocol.CodeEmpty, "message text is empty")
+
+	// ErrSessionReplaced is the 401 for a session a room-seat takeover ended (R19).
+	ErrSessionReplaced = newErr(http.StatusUnauthorized, protocol.CodeSessionReplaced,
+		"this session was replaced by a newer session of the same account")
 )
 
 // errNameHeld is the refusal to claim a second, different name.
@@ -66,6 +71,17 @@ type Store struct {
 	now    Clock
 	claims *claims
 	log    *slog.Logger
+
+	// attachDir and maxAttach are set by SetAttachments; an empty attachDir
+	// means uploads are unavailable.
+	attachDir string
+	maxAttach int64
+}
+
+// SetAttachments sets the directory that holds room attachment files and the
+// per-file size limit. Without it, uploads answer 503 unavailable.
+func (s *Store) SetAttachments(dir string, max int64) {
+	s.attachDir, s.maxAttach = dir, max
 }
 
 // SetLogger sets the logger used for registration refusals and similar
@@ -195,6 +211,59 @@ CREATE TABLE inbox(
 CREATE INDEX inbox_session ON inbox(session_id, id);
 `
 
+// schemaV4 is migration 4 (meeting rooms): additive. Rooms, seats, posts and
+// attachment metadata, the replaced-token record, and the room metadata
+// column of the inbox. Both seat foreign keys cascade so that an older broker
+// after a rollback can still delete sessions and accounts.
+const schemaV4 = `
+ALTER TABLE inbox ADD COLUMN room_meta TEXT NULL;
+CREATE TABLE rooms(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  name_key TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  topic_text TEXT NULL,
+  topic_account TEXT NULL,
+  topic_at INTEGER NULL);
+CREATE TABLE seats(
+  room_id INTEGER NOT NULL REFERENCES rooms ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE,
+  session_id INTEGER NOT NULL UNIQUE REFERENCES sessions ON DELETE CASCADE,
+  wake TEXT NOT NULL CHECK (wake IN ('quiet','normal','all')),
+  ctx_remote TEXT NULL, ctx_branch TEXT NULL, ctx_commit TEXT NULL,
+  ctx_directory TEXT NULL, ctx_note TEXT NULL,
+  joined_at INTEGER NOT NULL,
+  PRIMARY KEY(room_id, account_id));
+CREATE TABLE room_attachments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id INTEGER NOT NULL REFERENCES rooms ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  media_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  from_account TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kept INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX room_attachments_room ON room_attachments(room_id, id);
+CREATE TABLE room_posts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id INTEGER NOT NULL REFERENCES rooms ON DELETE CASCADE,
+  from_account TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('request','answer','info')),
+  to_json TEXT NOT NULL DEFAULT '[]',
+  moderator INTEGER NOT NULL DEFAULT 0,
+  topic INTEGER NOT NULL DEFAULT 0,
+  pointer_json TEXT NULL,
+  attachment_id INTEGER NULL REFERENCES room_attachments ON DELETE SET NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL);
+CREATE INDEX room_posts_room ON room_posts(room_id, id);
+CREATE TABLE replaced(
+  token_hash BLOB PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE,
+  at INTEGER NOT NULL);
+`
+
 // OpenStore opens (and migrates) the database at path. now may be nil.
 func OpenStore(path string, notify *Notify, now Clock) (*Store, error) {
 	if now == nil {
@@ -237,7 +306,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	if v >= 3 {
+	if v >= 4 {
 		return nil
 	}
 	if v < 2 {
@@ -245,10 +314,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 2: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, schemaV3); err != nil {
-		return fmt.Errorf("migration 3: %w", err)
+	if v < 3 {
+		if _, err := tx.ExecContext(ctx, schemaV3); err != nil {
+			return fmt.Errorf("migration 3: %w", err)
+		}
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 3"); err != nil {
+	if _, err := tx.ExecContext(ctx, schemaV4); err != nil {
+		return fmt.Errorf("migration 4: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return tx.Commit()
@@ -280,6 +354,12 @@ type Tx struct {
 	ctx    context.Context
 	now    int64
 	bumped map[int64]struct{}
+	// afterCommit funcs run after a successful commit; onRollback funcs run
+	// when fn fails or the commit itself fails.
+	afterCommit []func()
+	onRollback  []func()
+	log         *slog.Logger
+	attachDir   string
 }
 
 // update runs fn in a transaction. After a successful commit it broadcasts to
@@ -289,13 +369,18 @@ func (s *Store) update(ctx context.Context, fn func(tx *Tx) error) error {
 	if err != nil {
 		return err
 	}
-	tx := &Tx{Tx: sqlTx, ctx: ctx, now: s.now().Unix(), bumped: map[int64]struct{}{}}
+	tx := &Tx{Tx: sqlTx, ctx: ctx, now: s.now().Unix(), bumped: map[int64]struct{}{}, log: s.log, attachDir: s.attachDir}
 	if err := fn(tx); err != nil {
 		sqlTx.Rollback()
+		tx.runRollback()
 		return err
 	}
 	if err := sqlTx.Commit(); err != nil {
+		tx.runRollback()
 		return err
+	}
+	for _, f := range tx.afterCommit {
+		f()
 	}
 	if len(tx.bumped) > 0 {
 		ids := make([]int64, 0, len(tx.bumped))
@@ -306,6 +391,12 @@ func (s *Store) update(ctx context.Context, fn func(tx *Tx) error) error {
 		s.notify.Broadcast(ids...)
 	}
 	return nil
+}
+
+func (tx *Tx) runRollback() {
+	for _, f := range tx.onRollback {
+		f()
+	}
 }
 
 // bump increments a session's version and records it for broadcast.
@@ -324,14 +415,24 @@ func (tx *Tx) wakeOnly(session int64) { tx.bumped[session] = struct{}{} }
 // enqueue inserts a row into a session's inbox and bumps its version. from and
 // fromAccount are the sender's name and verified account name (nil for rows
 // with no sender). firstContact marks the first text row from a new sender.
-func (tx *Tx) enqueue(session int64, from, fromAccount *string, kind, text string, firstContact bool) error {
+// meta is the room metadata of a room row (nil for every other row).
+func (tx *Tx) enqueue(session int64, from, fromAccount *string, kind, text string, firstContact bool, meta *protocol.RoomMeta) error {
 	fc := 0
 	if firstContact {
 		fc = 1
 	}
+	var metaJSON *string
+	if meta != nil {
+		b, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		m := string(b)
+		metaJSON = &m
+	}
 	if _, err := tx.ExecContext(tx.ctx,
-		"INSERT INTO inbox(session_id, from_name, from_account, kind, text, at, first_contact) VALUES(?,?,?,?,?,?,?)",
-		session, from, fromAccount, kind, text, tx.now, fc); err != nil {
+		"INSERT INTO inbox(session_id, from_name, from_account, kind, text, at, first_contact, room_meta) VALUES(?,?,?,?,?,?,?,?)",
+		session, from, fromAccount, kind, text, tx.now, fc, metaJSON); err != nil {
 		return err
 	}
 	return tx.bump(session)
@@ -341,8 +442,10 @@ func (tx *Tx) enqueue(session int64, from, fromAccount *string, kind, text strin
 type removeReason int
 
 const (
-	reasonLeft    removeReason = iota // the session released its name, ended, or was reaped
-	reasonRemoved                     // the session's account was removed by the hostmaster
+	reasonLeft     removeReason = iota // the session released its name or ended
+	reasonRemoved                      // the session's account was removed by the hostmaster
+	reasonLost                         // the session was reaped after the disconnect grace period
+	reasonReplaced                     // a newer session of the account took its room seat
 )
 
 // CreateSession registers a session owned by an active account and returns its
@@ -376,13 +479,27 @@ func (s *Store) CreateSession(ctx context.Context, accountID int64) (token strin
 }
 
 // SessionByToken looks up a session by the hash of its token.
+// A token that belongs to a session a takeover ended gives ErrSessionReplaced
+// (R19).
 func (s *Store) SessionByToken(ctx context.Context, token string) (int64, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, "SELECT id FROM sessions WHERE token_hash = ?", secret.Hash(token)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if s.IsReplaced(ctx, token) {
+			return 0, ErrSessionReplaced
+		}
 		return 0, ErrUnauthorized
 	}
 	return id, err
+}
+
+// IsReplaced reports whether token belongs to a session that a room-seat
+// takeover ended less than protocol.ReplacedKeep ago.
+func (s *Store) IsReplaced(ctx context.Context, token string) bool {
+	cutoff := s.now().Add(-protocol.ReplacedKeep).Unix()
+	var one int
+	err := s.db.QueryRowContext(ctx, "SELECT 1 FROM replaced WHERE token_hash = ? AND at > ?", secret.Hash(token), cutoff).Scan(&one)
+	return err == nil
 }
 
 // DeleteSelf is the clean exit: tell the partners, then delete the session
@@ -394,6 +511,20 @@ func (s *Store) DeleteSelf(ctx context.Context, session int64) error {
 }
 
 func (tx *Tx) deleteSession(session int64, reason removeReason) error {
+	var why string
+	switch reason {
+	case reasonLeft:
+		why = protocol.LeaveEnded
+	case reasonLost:
+		why = protocol.LeaveLost
+	case reasonRemoved:
+		why = protocol.LeaveRemoved
+	}
+	if why != "" {
+		if err := tx.leaveRoom(session, why); err != nil {
+			return err
+		}
+	}
 	if err := tx.depart(session, reason); err != nil {
 		return err
 	}
@@ -415,9 +546,11 @@ func (s *Store) Sync(ctx context.Context, session int64, req protocol.SyncReques
 			}
 		}
 		var adminSub int
-		var name sql.NullString
-		err := tx.QueryRowContext(ctx, "SELECT version, admin_sub, name FROM sessions WHERE id = ?", session).
-			Scan(&resp.Version, &adminSub, &name)
+		var name, room sql.NullString
+		err := tx.QueryRowContext(ctx, `
+SELECT s.version, s.admin_sub, s.name, r.name
+FROM sessions s LEFT JOIN seats st ON st.session_id = s.id LEFT JOIN rooms r ON r.id = st.room_id
+WHERE s.id = ?`, session).Scan(&resp.Version, &adminSub, &name, &room)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrUnauthorized
 		}
@@ -426,9 +559,10 @@ func (s *Store) Sync(ctx context.Context, session int64, req protocol.SyncReques
 		}
 		resp.AdminSubscribed = adminSub == 1
 		resp.Name = name.String
+		resp.Room = room.String
 		resp.Messages = []protocol.Message{}
 		rows, err := tx.QueryContext(ctx,
-			"SELECT id, from_name, from_account, kind, text, at, first_contact FROM inbox WHERE session_id = ? AND id > ? ORDER BY id",
+			"SELECT id, from_name, from_account, kind, text, at, first_contact, room_meta FROM inbox WHERE session_id = ? AND id > ? ORDER BY id",
 			session, req.After)
 		if err != nil {
 			return err
@@ -436,18 +570,26 @@ func (s *Store) Sync(ctx context.Context, session int64, req protocol.SyncReques
 		size := 0
 		for rows.Next() {
 			var m protocol.Message
-			var from, fromAccount sql.NullString
+			var from, fromAccount, metaJSON sql.NullString
 			var firstContact int
-			if err := rows.Scan(&m.ID, &from, &fromAccount, &m.Kind, &m.Text, &m.At, &firstContact); err != nil {
+			if err := rows.Scan(&m.ID, &from, &fromAccount, &m.Kind, &m.Text, &m.At, &firstContact, &metaJSON); err != nil {
 				rows.Close()
 				return err
 			}
-			rowSize := len(m.Text) + 256
+			rowSize := len(m.Text) + len(metaJSON.String) + 256
 			if len(resp.Messages) > 0 && size+rowSize > protocol.SyncPageBytes {
 				resp.More = true
 				break
 			}
 			m.FirstContact = firstContact == 1
+			if metaJSON.Valid {
+				var meta protocol.RoomMeta
+				if err := json.Unmarshal([]byte(metaJSON.String), &meta); err != nil {
+					rows.Close()
+					return fmt.Errorf("inbox row %d: bad room_meta: %w", m.ID, err)
+				}
+				m.Room = &meta
+			}
 			if from.Valid {
 				f := from.String
 				m.From = &f

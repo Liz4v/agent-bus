@@ -210,7 +210,7 @@ func (tx *Tx) notifyAdmins(name string) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := tx.enqueue(id, nil, nil, protocol.KindRegistrationPending, name, false); err != nil {
+		if err := tx.enqueue(id, nil, nil, protocol.KindRegistrationPending, name, false, nil); err != nil {
 			return err
 		}
 	}
