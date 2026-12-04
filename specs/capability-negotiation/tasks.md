@@ -175,7 +175,7 @@
   Use `trim(read("VERSION"))`. Dirty is a non-empty `git status --porcelain`, untracked non-ignored files included (D1). Done: `just version` prints `v0.0.0+dev.<rev7>.dirty` (the tree is dirty mid-implementation; the clean form is checked by the formula's tests in review, or after committing); `just build && dist/agent-bus version` prints `agent-bus ` followed by the same string.
 - [x] Step 22: Modify `flake.nix`: the same formula from `./VERSION`, `self.rev`/`self.dirtyRev`, and `dev` otherwise, used for both `version` and `-X main.version`. A flake sees only tracked files, so `git add VERSION` first (staging only, no commit). Done: `nix flake check` evaluates; the parity is checked in step 30.
 - [x] Step 23: Create `tools/release/main.go` (C10): the checks 1–4, the two commits and the tag, rollback on failure, the push hint printed, no push. Done: `go build ./tools/release && go vet ./tools/release`.
-- [ ] Step 24: Create `tools/release/main_test.go` with throwaway repos and isolated git config (skip when `git` is not on `PATH`), covering:
+- [x] Step 24: Create `tools/release/main_test.go` with throwaway repos and isolated git config (skip when `git` is not on `PATH`), covering:
   - the first release with no tags (`0.1.0`): VERSION, both commits, an annotated tag on the first commit, `X.Y.Z+dev` at HEAD, and nothing pushed (no remote);
   - refusals for `1.2`, `v1.2.3-rc1`, `1.2.3+x`, a dirty tracked file, an existing tag, and a lower or equal version than the latest tag, each leaving HEAD, VERSION and the tags unchanged;
   - an untracked file does not block;

@@ -152,3 +152,17 @@ func TestOversizedBuildInfoIsABadResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingFeatureErrorText(t *testing.T) {
+	named := (&MissingFeatureError{Broker: "https://b", Feature: "rooms"}).Error()
+	if !strings.Contains(named, "https://b") || !strings.Contains(named, `"rooms"`) {
+		t.Errorf("named: %q", named)
+	}
+	base := (&MissingFeatureError{Broker: "https://b"}).Error()
+	if !strings.Contains(base, "lacks a route") || !strings.Contains(base, "https://b") {
+		t.Errorf("baseline: %q", base)
+	}
+	if errors.Is(&MissingFeatureError{}, ErrUnauthorized) {
+		t.Error("matches ErrUnauthorized")
+	}
+}

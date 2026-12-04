@@ -29,6 +29,7 @@ type stubBroker struct {
 	// roomFn answers /v1/room routes (default: 409 not_in_room).
 	roomFn      func(w http.ResponseWriter, r *http.Request)
 	syncVersion string
+	syncRoom    string
 	failSync    atomic.Bool
 }
 
@@ -69,9 +70,9 @@ func newStub(t *testing.T) *stubBroker {
 				panic(http.ErrAbortHandler)
 			}
 			sb.mu.Lock()
-			v := sb.syncVersion
+			v, room := sb.syncVersion, sb.syncRoom
 			sb.mu.Unlock()
-			jsonOut(w, 200, protocol.SyncResponse{Version: 1, BrokerVersion: v})
+			jsonOut(w, 200, protocol.SyncResponse{Version: 1, BrokerVersion: v, Room: room})
 			return
 		}
 		sb.mu.Lock()
@@ -522,5 +523,174 @@ func TestRequireFeatureForANonCurrentTokenSendsNothing(t *testing.T) {
 	}
 	if len(sb.all()) != before {
 		t.Error("a request was sent")
+	}
+}
+
+// inRoomShim returns a shim whose mirror holds room "r" (the stub's sync says
+// so), after a claim has started the session.
+func inRoomShim(t *testing.T, sb *stubBroker) *shimEnv {
+	t.Helper()
+	sb.set(func() { sb.syncRoom = "r" })
+	e := sb.shim(t, "v0.9.0")
+	e.mustOK("claim_name", map[string]any{"name": "alice"})
+	deadline := time.Now().Add(5 * time.Second)
+	for e.m.Snapshot().Room != "r" {
+		if time.Now().After(deadline) {
+			t.Fatal("the mirror never learned the room")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return e
+}
+
+func declare401(code string) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		jsonOut(w, 401, protocol.ErrorBody{Error: protocol.ErrorDetail{Code: code, Message: "no"}})
+	}
+}
+
+func TestRejoinAsUpdateGateLocalRefusal(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("") // an old broker: names only
+	e := inRoomShim(t, sb)
+	text, isErr := e.call("room_join", map[string]any{"room": "r"})
+	if !isErr || !strings.Contains(text, "does not support meeting rooms") {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if sb.roomRequests() != 0 {
+		t.Error("a room request was sent")
+	}
+}
+
+func TestRejoinAsUpdateGateReplaced(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declareAnswer("v1.0.0", "rooms")
+	sb.roomFn = joinOK
+	e := inRoomShim(t, sb)
+	e.sess.NoteSyncFailure(e.sess.Token())
+	sb.set(func() { sb.declare = declare401(protocol.CodeSessionReplaced) })
+	text, isErr := e.call("room_join", map[string]any{"room": "r"})
+	if !isErr || !strings.Contains(text, notJoined) {
+		t.Fatalf("%v %s", isErr, text)
+	}
+	if n := sb.count("POST /v1/sessions"); n != 1 {
+		t.Errorf("opens = %d: the join retried on a fresh session", n)
+	}
+}
+
+func TestRejoinAsUpdateGateSessionGoneJoinsNormally(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declareAnswer("v1.0.0", "rooms")
+	sb.roomFn = joinOK
+	e := inRoomShim(t, sb)
+	e.sess.NoteSyncFailure(e.sess.Token())
+	sb.set(func() { sb.declare = declare401(protocol.CodeUnauthorized) })
+	n := sb.count("POST /v1/sessions")
+	// The first declaration fails with 401, so the session is dropped and the
+	// join goes on a fresh one, whose declaration answers normally.
+	sb.set(func() {
+		first := true
+		sb.declare = func(w http.ResponseWriter, r *http.Request) {
+			sb.mu.Lock()
+			f := first
+			first = false
+			sb.mu.Unlock()
+			if f {
+				declare401(protocol.CodeUnauthorized)(w, r)
+				return
+			}
+			declareAnswer("v1.0.0", "rooms")(w, r)
+		}
+	})
+	e.mustOK("room_join", map[string]any{"room": "r"})
+	if got := sb.count("POST /v1/sessions"); got != n+1 {
+		t.Errorf("opens = %d, want %d", got, n+1)
+	}
+}
+
+func TestNoteSyncFailureIgnoresAStaleToken(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declareAnswer("v1.0.0", "rooms")
+	e := sb.shim(t, "v0.9.0")
+	e.mustOK("claim_name", map[string]any{"name": "alice"})
+	e.sess.NoteSyncFailure("other-token")
+	e.sess.NoteSyncFailure("")
+	e.sess.mu.Lock()
+	must := e.sess.view.mustDeclare
+	e.sess.mu.Unlock()
+	if must {
+		t.Error("a stale token set mustDeclare")
+	}
+}
+
+func TestOpenStep2UnauthorizedStoresNoSession(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declare401(protocol.CodeUnauthorized)
+	e := sb.shim(t, "v0.9.0")
+	_, isErr := e.call("claim_name", map[string]any{"name": "alice"})
+	if !isErr {
+		t.Fatal("claim succeeded")
+	}
+	if tok := e.sess.Token(); tok != "" {
+		t.Errorf("a session was stored: %q", tok)
+	}
+}
+
+func TestGateUnauthorizedOnRoomInfoDropsTheSession(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declareAnswer("v1.0.0", "rooms")
+	e := sb.shim(t, "v0.9.0")
+	e.mustOK("claim_name", map[string]any{"name": "alice"})
+	e.sess.NoteSyncFailure(e.sess.Token())
+	sb.set(func() { sb.declare = declare401(protocol.CodeUnauthorized) })
+	_, isErr := e.call("room_info", nil)
+	if !isErr {
+		t.Fatal("room_info succeeded")
+	}
+	if tok := e.sess.Token(); tok != "" {
+		t.Errorf("the session was not dropped: %q", tok)
+	}
+	if sb.roomRequests() != 0 {
+		t.Error("a room request was sent")
+	}
+}
+
+func TestGateOtherErrorKeepsTheSession(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	sb.declare = declareAnswer("v1.0.0", "rooms")
+	e := sb.shim(t, "v0.9.0")
+	e.mustOK("claim_name", map[string]any{"name": "alice"})
+	tok := e.sess.Token()
+	e.sess.NoteSyncFailure(tok)
+	sb.set(func() {
+		sb.declare = func(w http.ResponseWriter, r *http.Request) {
+			jsonOut(w, 500, protocol.ErrorBody{Error: protocol.ErrorDetail{Code: "internal", Message: "boom"}})
+		}
+	})
+	_, isErr := e.call("room_info", nil)
+	if !isErr {
+		t.Fatal("room_info succeeded")
+	}
+	if e.sess.Token() != tok {
+		t.Error("the session was dropped on a non-401 error")
+	}
+	if sb.roomRequests() != 0 {
+		t.Error("a room request was sent")
+	}
+}
+
+func TestMissingFeatureTextNamesAnUnknownFeature(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms")
+	e := sb.shim(t, "v0.9.0")
+	text := e.tools.missingFeatureText(&client.MissingFeatureError{Broker: "https://b", Feature: "teleport"})
+	if !strings.Contains(text, `"teleport" feature`) || !strings.Contains(text, "https://b") {
+		t.Errorf("got %q", text)
 	}
 }

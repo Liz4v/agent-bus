@@ -233,3 +233,21 @@ func TestNegotiationLogsVersionsNotTokens(t *testing.T) {
 		t.Error("log leaks a secret")
 	}
 }
+
+func TestOpenMalformedOversizedAndCredentiallessBodies(t *testing.T) {
+	e := newHTTPEnv(t)
+	cred := e.credential()
+	if code, b := e.do(cred, "POST", "/v1/sessions", "{not json"); code != 400 || errCode(b) != protocol.CodeBadRequest {
+		t.Errorf("malformed: %d %s", code, b)
+	}
+	big := `{"version":"` + strings.Repeat("x", protocol.MaxBodyBytes+1) + `"}`
+	if code, b := e.do(cred, "POST", "/v1/sessions", big); code != 413 {
+		t.Errorf("oversized: %d %s", code, b)
+	}
+	if code, b := e.do("", "POST", "/v1/sessions", protocol.CreateSessionRequest{Version: "v1.0.0"}); code != 401 {
+		t.Errorf("no credential: %d %s", code, b)
+	}
+	if n := rowCount(t, e); n != 0 {
+		t.Errorf("sessions = %d", n)
+	}
+}

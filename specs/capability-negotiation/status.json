@@ -27,6 +27,7 @@
     21,
     22,
     23,
+    24,
     25,
     26,
     27,
@@ -41,6 +42,7 @@
     "Critic round 2 (2026-12-03): 2B/6W/5N applied, 0 decisions open, verdict Blockers fixed, verify next round.",
     "Critic round 3 (2026-12-03): 1B/4W/7N applied (2N skipped), 0 decisions open, verdict Blockers fixed, verify next round.",
     "Critic round 4 (2026-12-04): 0B/4W/3N applied (2N skipped), 0 decisions open, verdict Approved.",
-    "Coder (2026-12-04): all 30 steps done. gofmt, go vet, GOOS=windows go vet, just test (-race) green; just build + dist/agent-bus version == just version. NOT run, by operator rule (never run nix; never run just release): step 22 `nix flake check` and step 30 `nix build` parity, and step 25's `just release` without-argument check (verified with just --list/--show instead)."
+    "Coder (2026-12-04): all 30 steps done. gofmt, go vet, GOOS=windows go vet, just test (-race) green; just build + dist/agent-bus version == just version. NOT run, by operator rule (never run nix; never run just release): step 22 `nix flake check` and step 30 `nix build` parity, and step 25's `just release` without-argument check (verified with just --list/--show instead).",
+    "Fix round 1 (2026-12-04): E1-E6 done: tests added for rejoinAsUpdate gate, broker open body/credential errors, MissingFeatureError.Error, shim gate/401/NoteSyncFailure/missingFeatureText default, release rollback after tag; step 24 ticked. Store-error branches of server_negotiate.go left untested (not reachable without contortion)."
   ]
 }

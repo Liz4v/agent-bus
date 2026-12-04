@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -201,5 +202,49 @@ func TestDetachedHeadHint(t *testing.T) {
 	}
 	if !strings.Contains(out, "detached") || !strings.Contains(out, "git push origin v0.1.0") || strings.Contains(out, "git push origin main") {
 		t.Errorf("hint: %s", out)
+	}
+}
+
+func TestFailureAfterTheTagRemovesTheTagAndRollsBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test hook is a shell script")
+	}
+	rp := newRepo(t)
+	before := rp.snapshot()
+	// A commit-msg hook that refuses only the development commit, which is
+	// made after the tag exists.
+	hook := "#!/bin/sh\ncase \"$(cat \"$1\")\" in chore:*) exit 1;; esac\n"
+	path := filepath.Join(rp.dir, ".git", "hooks", "commit-msg")
+	if err := os.WriteFile(path, []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, e := rp.release("0.1.0")
+	if code == 0 {
+		t.Fatal("expected a failure")
+	}
+	if !strings.Contains(e, "the development commit failed") || !strings.Contains(e, "put back as it was") {
+		t.Errorf("stderr: %s", e)
+	}
+	if after := rp.snapshot(); after != before {
+		t.Errorf("before %q after %q", before, after)
+	}
+	if rp.git("tag", "--list") != "" {
+		t.Error("the tag was not removed")
+	}
+}
+
+func TestNotARepositoryFailsBeforeWriting(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	var so, se bytes.Buffer
+	r := &releaser{dir: dir, stdout: &so, stderr: &se}
+	if code := r.run("0.1.0"); code == 0 {
+		t.Fatal("expected a failure")
+	}
+	if !strings.Contains(se.String(), "git status") {
+		t.Errorf("stderr: %s", se.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "VERSION")); err == nil {
+		t.Error("VERSION was written")
 	}
 }
