@@ -2,6 +2,82 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 3 — 2026-12-03
+
+**Summary:** Rounds 1 and 2 hold against the code:
+- `drop` takes `s.reg`, so the lock rule is still needed;
+- `keeper.restore` is at `admin.go:316`;
+- the mirror's generic error branch is the only one that sets `m.health`;
+- `FetchAttachment` calls `apiError` outside `send`;
+- `writeErr` writes only code and message;
+- `deleteSelf` calls `tracker.Forget`;
+- the server-side routes never answer a plain 404.
+
+No decisions carried over. This round found one blocker. **B1:** C3 left `features` out of the open answer for a client with no version, while the Analyst says the broker includes them when either version "is `dev` or empty", and Architect.md lets the Analyst win outside C6 and C10.
+
+The warnings are about details that would break during implementation:
+- step 9 changes the client so that the old-broker wording tests fail, yet steps 12–13 required "existing tests green";
+- the step-2 features source was left open, and every shim test client sends no version;
+- `SetBuild` was not safe under `-race`;
+- two drop paths would show the "expired while disconnected" notice.
+
+No 🔷 decisions.
+
+Other lenses:
+- Security: none found beyond N1 and N7.
+- Data integrity: none (no schema).
+- Scope: none found.
+- Parallelisation: the declared locks hold; the justfile lock named the wrong step (N2).
+
+### Carried over from Round 2
+| Item | User's answer | Where fixed |
+|------|---------------|-------------|
+| — | none (round 2 had no decisions) | — |
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Correctness (Analyst) | C3 set `features` only "when the request carried a version". The Analyst says: "When the build versions differ, or either is `dev` or empty, the broker must include its features in the answer." Architect.md lets the Analyst win except at C6 and C10. Including the field for a versionless client is harmless, because old shims ignore unknown fields and the client is still served as names-only, with no second step expected. | Architect C3, API Contract; tasks steps 4, 7 |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Completeness (Done gates) | From step 9 on, a plain 404 is a `MissingFeatureError`, and the old `brokerTooOld` no longer matches it. `TestOldBrokerWithoutNamesGetsTheUpgradeText` (`tools_test.go`) and `TestNewShimOnABrokerWithoutRoomsGetsTheRoomsUpgradeText` (`room_test.go`) fail until steps 14–15, so the "existing tests green" Done of steps 12 and 13 could not pass. | tasks steps 12, 13 (the known failures are named) |
+| W2 | Correctness | C7 said "the features come from the answer" for a mismatch. Every shim test client (`testClient`, `tb.c`) has no version. Before B1, its open answer carried no features. A coder who kept the open answer's list over the step-2 answer would leave the view without `rooms`, and every room test against the real test broker would fail. | Architect C7 (on step-2 success the `FeaturesResponse` list wins); tasks step 12 |
+| W3 | Testing | Steps 16 and 20 change a live test broker's build (version, `RequiredFeatures`) while shim long-polls read it in the `sync` handler. A plain field in `SetBuild` would trip `-race`. | Architect C5; tasks step 5 |
+| W4 | Correctness (UX) | Two drops in `RequireFeature` had no defined notice: the step-2 426, and a client-required feature found missing after a re-declaration. A plain `Drop` of a session with a name or seat gives `dropNotice`'s "expired while this host was disconnected", which is wrong. Putting the upgrade text in both the notice and the result would duplicate it. | Architect C7; tasks steps 11, 16 |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Security | `ValidVersion` allows `"` (0x21–0x7e), so a received version could close the `(version "X")` quote in a text shown to the agent. The Analyst rule says such strings are shown as quoted text. | Architect C8 (render with `%q`, also for C7 and C11); tasks steps 11, 16 |
+| N2 | Parallelisation | Architect said steps 21 and 23 both edit `justfile`. It is 21 and 25 (step 23 creates `tools/release/main.go`). | Architect Parallelisation |
+| N3 | Correctness | When `tok` is no longer current, `RequireFeature`'s result was unspecified. | Architect C7 (an `ErrUnauthorized`-matching error, so the existing session-gone paths apply); tasks step 11 |
+| N4 | Testing | Step 16 did not cover the C6 426 at open, which R2 W1 mapped to `UpgradeError{Side: client}`. | tasks step 16 |
+| N5 | Docs | The "Check at least" list in `CLAUDE.md` would not name the feature lists or the refusal texts, so later changes could drift from the skills. | tasks step 29 |
+| N6 | Testing | In the e2e restart case the mirror's backoff usually gets a successful sync in before the room call, so that test seldom exercises the D2 window. | Skipped: step 16's D2 case covers the window deterministically with a stub. |
+| N7 | Security | C3 validates the body before the credential, so an unauthenticated caller can tell a new broker (400 on a bad version) from an old one (401). | Skipped: route existence already shows the same thing (`/v1/sessions/self/features` and `/v1/room` answer a JSON 401 on a new broker and a plain 404 on an old one). No version string or feature list is served. |
+| N8 | Correctness | On a detached HEAD, the release tool's push hint `git push origin <branch> vX.Y.Z` has no branch to name. | Architect C10 (tag-only hint with a note) |
+| N9 | Correctness | `NoteBrokerVersion` and `NoteSyncFailure` are called outside `m.mu`, so a loop that a newer session replaced could still mark the new view stale. The only effect would be an extra declaration. | Architect C7; tasks steps 11, 13 (both take the loop's token) |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+### Overrides earlier rounds
+- R2's step 7 expectation for an open with no version ("no fields beyond `broker_version`") becomes "`broker_version` and the full `features` list" (B1).
+- R2's `fakeRoomBroker` note ("the test client sends version `""`, so step 2 runs") still holds. Step 2 runs because `SameBuild("", "vtest")` is false.
+
+### Residual risks (couldn't be verified offline)
+- Round 1's residual risks still apply: Nix's dirty flag on staged files, the `buildGoModule` check-phase scope, the C2 suffix rule, and just/Nix parity only on a tree without untracked files.
+- The `tools/release` tests run on the Windows and macOS CI runners. Their isolation (`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`, env-set author) is unverified there. Confirm in the first CI run.
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 2 — 2026-12-03
 
 **Summary:** Round 1's fixes hold against the code:

@@ -26,7 +26,7 @@
 - [ ] Step 4: Create `internal/broker/server_negotiate.go` and move `createSession` there from `server.go` (C3, C6):
   - decode the body (an empty body, `io.EOF`, reads as `{}`);
   - validate the version, then resolve the credential, then the C6 check (C3 order: `missing` never reaches an unauthenticated caller);
-  - answer with `broker_version` and `features` on a mismatch;
+  - answer with `broker_version` and `features` whenever `!SameBuild` (a request with no version included, critic R3);
   - apply the C6 refusal;
   - log `session opened`;
   - add the `features` handler (C4): validate, run the required check, `DeleteSelf` + `tracker.Forget` + 426 with `missing` (written with `ErrorBody` directly, since `writeErr` drops `missing`), log `features declared`, answer with the full list.
@@ -37,12 +37,13 @@
   - the `Server` build fields and `SetBuild`. `NewServer` defaults to version `dev`, `protocol.Features` and `protocol.BrokerRequires`, and an empty version given to `SetBuild`/`Run` becomes `dev`. A new broker never answers an empty `broker_version` (C5);
   - register `POST /v1/sessions/self/features` with `s.auth`;
   - the `sync` handler sets `BrokerVersion`;
-  - `Run` calls `SetBuild`.
+  - `Run` calls `SetBuild`;
+  - `SetBuild` is safe while requests run (mutex or `atomic.Pointer`, critic R3), so a test may change the build of a live test broker under `-race`.
 
   Done: `go build ./... && go test -race ./internal/broker` (existing tests green).
 - [ ] Step 6: Modify `internal/broker/server_accounts.go`: the `account` answer carries `BrokerVersion` and `Features` **only when the account is `active`** (C5). Done: `go test -race ./internal/broker`.
 - [ ] Step 7: Create `internal/broker/server_negotiate_test.go`, covering:
-  - an open with `{}`, an empty body and no version (no fields beyond `broker_version`);
+  - an open with `{}`, an empty body and no version (`broker_version` and the full `features` list, critic R3; no second step needed);
   - a same-build open (no `features`);
   - a mismatch, `dev`/`dev` and a dirty/dirty open (`features` present);
   - a bad version at open (400, no session row);
@@ -90,7 +91,10 @@
   - the broker view struct;
   - `UpgradeError{Side, ClientVersion, BrokerVersion, Missing}`, with texts for both sides, for example: client "This agent-bus (version "Y") is too old for the broker at URL (version "X"), which requires: …. Tell the user: a person must upgrade agent-bus on this host and restart the session." and broker "The broker at URL (version "X") lacks …, which this agent-bus (version "Y") requires. Tell the user: the hostmaster must upgrade the broker.";
   - `negotiateLocked`;
-  - `NoteBrokerVersion`, and `NoteSyncFailure` (D2: sets stale and forces the next gate to declare);
+  - `NoteBrokerVersion(token, v)`, and `NoteSyncFailure(token)` (D2: sets stale and forces the next gate to declare); both ignore a token that is not the current one (critic R3);
+  - when `tok` is no longer current, `RequireFeature` sends nothing and returns an error matching `client.ErrUnauthorized` (critic R3);
+  - the two drops in `RequireFeature` (step-2 426, client-required feature missing) use `DropWithNotice` with a notice that says only that the broker session ended and the name and seat were released, never a plain `Drop` (critic R3);
+  - versions in every text are rendered with `%q` (critic R3);
   - `RequireFeature`, which never calls `drop`/`DropWithNotice`/`DropAfter401` while holding `s.reg` (C7 lock rule). It returns `*client.MissingFeatureError` with `Status == 0` for a local refusal, returns a step-2 401 error unchanged after `DropAfter401`, and runs the `ClientRequires` check after every re-declaration (C7, critic R2);
   - the `requireHook` test hook for `ClientRequires`.
 
@@ -98,6 +102,7 @@
 - [ ] Step 12: Modify `internal/shim/session.go`:
   - `Ensure` uses `OpenSession` and `negotiateLocked`;
   - a 426 or a missing client-required feature never stores the token;
+  - on step-2 success the view's features are the `FeaturesResponse` list, not the open answer's (critic R3);
   - a step-2 transport failure stores it with `negotiated = false`, and so does any other step-2 broker error except a 401 (nothing stored) and a code-less 404/405 (names-only) (C7);
   - a 426 from `OpenSession` (C6) becomes `*UpgradeError{Side: client}`;
   - `drop` clears the view;
@@ -105,8 +110,8 @@
 
   The test broker in `session_test.go` now answers `dev` (step 5), so every shim session opens with two requests. Adjust the request-count assertions here (Risk 7), not in step 16.
 
-  Done: `go test -race ./internal/shim` (existing tests green).
-- [ ] Step 13: Modify `internal/shim/mirror.go`: after every successful sync, call `m.sess.NoteBrokerVersion(resp.BrokerVersion)`, and after every failed sync call `m.sess.NoteSyncFailure()` (D2), both outside `m.mu` (the session's lock order: never hold `m.mu` while taking `s.mu` if the existing code doesn't). "Failed" means only the generic error branch of `loop` (the one that sets `m.health`). It does not cover an interrupted poll (`err != nil && interrupted`), a 401 (that branch drops), a discarded in-flight response, or an exit on `ctx`/`gen` change *(critic R2)*. Done: `go test -race ./internal/shim`.
+  Done: `go test -race ./internal/shim` (existing tests green, except `TestOldBrokerWithoutNamesGetsTheUpgradeText` in `tools_test.go` and `TestNewShimOnABrokerWithoutRoomsGetsTheRoomsUpgradeText` in `room_test.go`: since step 9 a plain 404 is a `MissingFeatureError`, which the old `brokerTooOld` no longer matches. They turn green with the new wording in steps 14–15, critic R3).
+- [ ] Step 13: Modify `internal/shim/mirror.go`: after every successful sync, call `m.sess.NoteBrokerVersion(token, resp.BrokerVersion)`, and after every failed sync call `m.sess.NoteSyncFailure(token)` (D2), passing the loop's token so a call from a loop that a newer session replaced is ignored (critic R3), both outside `m.mu` (the session's lock order: never hold `m.mu` while taking `s.mu` if the existing code doesn't). "Failed" means only the generic error branch of `loop` (the one that sets `m.health`). It does not cover an interrupted poll (`err != nil && interrupted`), a 401 (that branch drops), a discarded in-flight response, or an exit on `ctx`/`gen` change *(critic R2)*. Done: `go test -race ./internal/shim` (the same two known failures as step 12).
 - [ ] Step 14: Modify `internal/shim/tools.go`:
   - `brokerErr` becomes a method on `*Tools` (or takes the `*Session`), and its call sites in `tools.go`, `room.go` and `admin.go` follow (19 call sites today, including `roomErr`'s);
   - it renders `*client.MissingFeatureError` with the session's broker version (the "from before capability negotiation" wording when it is `""`), and marks the view stale **only when `Status` is 404/405**, never for a local refusal (`Status == 0`) (C8, critic R2);
@@ -125,7 +130,9 @@
   - a stub TLS "old broker" (open answer without `broker_version`, plain 404 on room routes): name tools work, all six room tools refuse with the rooms text (with the "from before capability negotiation" wording), and no request at all reaches the stub after the open, not even a declaration, also when a room tool is called twice in a row (critic R2); the tool list is unchanged;
   - same build: no declaration request;
   - a mismatch: exactly one declaration;
-  - a broker-required feature missing: `UpgradeError` client side, no token kept;
+  - a broker-required feature missing: `UpgradeError` client side, no token kept, both through a step-2 426 (client version set, e.g. `v-old`) and through the C6 426 at open (client version `""`) (critic R3);
+  - a client-required feature missing after a re-declaration: the pending notice is the session-ended text, not "expired while this host was disconnected" (critic R3);
+  - a version containing `"` from a stub broker is rendered escaped (critic R3);
   - a client-required feature missing (hook): `DeleteSelf` called and the broker-side text, both at `Ensure` and after a re-declaration in `RequireFeature` (critic R2);
   - a step-2 401 inside `RequireFeature` during `room_join` on a replaced session: the result is the not-joined text, with no retry on a fresh session (critic R2);
   - the keeper: `Ensure` returning `*UpgradeError` stops it, and a notice is set (critic R2);
@@ -176,7 +183,7 @@
 - [ ] Step 26: Modify `skills/agent-bus/SKILL.md` (C12): replace the "broker is older than this agent-bus" bullet (line 45); the room tools' "broker does not support rooms" refusal, what `upgrade_required` means and who upgrades, and the tool list is unchanged. Re-read against `internal/shim/tools.go`/`room.go` texts. Done: the CLAUDE.md check list holds.
 - [ ] Step 27: Modify `skills/agent-bus-hostmaster/SKILL.md`: the broker logs `client_version`/`client_features`; `agent-bus status` shows the broker's version; upgrade order (broker first is safe). Done: re-read against `server_negotiate.go`.
 - [ ] Step 28: Modify `README.md`: "agent workflow", "Security model" (authenticated only, bounded, data, shown only to active accounts), the pre-meeting checklist (compare `agent-bus status` versions), "Upgrading to rooms" and step 3 of "Upgrading to name addressing" (their too-old wording; a broker from before negotiation counts as names-only even with rooms, so upgrade the broker first), and the new "Releasing" section (C10, Risk 3). Done: the commands in it exist.
-- [ ] Step 29: Modify `CLAUDE.md`: `just version`, `just release` (never run by agents unasked), `VERSION`, and negotiation in the architecture (`server_negotiate.go`, `shim/negotiate.go`, `/v1/sessions/self/features`). Done: re-read.
+- [ ] Step 29: Modify `CLAUDE.md`: `just version`, `just release` (never run by agents unasked), `VERSION`, and negotiation in the architecture (`server_negotiate.go`, `shim/negotiate.go`, `/v1/sessions/self/features`). Also add to the "Check at least" list of the "Important check on every behavior change" section: the feature names and requirement lists in `internal/protocol/features.go` and the refusal texts in `internal/shim/negotiate.go` vs both skills and the README (critic R3). Done: re-read.
 
 ### Layer: Verification
 - [ ] Step 30: Run the full gates:
