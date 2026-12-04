@@ -552,6 +552,41 @@ func TestReplacedPendingIsSetByTheDropAndClearedByTakeNotice(t *testing.T) {
 	}
 }
 
+// The notice and its guard are set together (PR #2 review, finding 3): a
+// TakeNotice racing the drop either takes both or neither.
+func TestReplacedNoticeAndGuardAreSetTogether(t *testing.T) {
+	tb := newTestBroker(t)
+	sess, _, tok := seatedShim(t, tb, tb.user("dana"), "standup")
+	stop := make(chan struct{})
+	taken := make(chan string, 1)
+	go func() {
+		var got string
+		for {
+			select {
+			case <-stop:
+				taken <- got
+				return
+			default:
+				if n := sess.TakeNotice(); n != "" {
+					got = n
+				}
+			}
+		}
+	}()
+	err := &client.APIError{Status: 401, Code: protocol.CodeSessionReplaced}
+	if !sess.DropAfter401(bg, tok, err) {
+		t.Fatal("drop did not happen")
+	}
+	close(stop)
+	delivered := <-taken != ""
+	if delivered && sess.ReplacedPending() {
+		t.Fatal("the notice was delivered but the guard stayed set")
+	}
+	if !delivered && (!sess.ReplacedPending() || sess.PeekNotice() == "") {
+		t.Fatal("the notice was not delivered but the guard or notice is missing")
+	}
+}
+
 func TestPlain401KeepsTodaysBehaviourForASeatedSession(t *testing.T) {
 	tb := newTestBroker(t)
 	sess, _, tok := seatedShim(t, tb, tb.user("erin"), "standup")

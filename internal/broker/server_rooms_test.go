@@ -194,8 +194,17 @@ func TestRoomAttachUploadAndDownload(t *testing.T) {
 	if code, body := e.upload(out, post, "f.txt", "text/plain", "data", false); code != 409 || errCode(body) != protocol.CodeNotInRoom {
 		t.Errorf("no seat: %d %s", code, body)
 	}
+	// The post checks run before the file is read (PR #2 review, finding
+	// 4): an over-limit file with a bad post gets the post's error, not 413.
+	big := strings.Repeat("x", 1025)
+	if code, body := e.upload(a, protocol.PostRequest{Kind: "info"}, "f.txt", "text/plain", big, false); code != 400 || errCode(body) != protocol.CodeEmpty {
+		t.Errorf("empty text: %d %s", code, body)
+	}
+	if code, body := e.upload(a, protocol.PostRequest{Kind: "info", Text: "x", To: []string{"nobody"}}, "f.txt", "text/plain", big, false); code != 400 || errCode(body) != protocol.CodeNotMember {
+		t.Errorf("non-member to: %d %s", code, body)
+	}
 	// Over the limit.
-	if code, body := e.upload(a, post, "f.txt", "text/plain", strings.Repeat("x", 1025), false); code != 413 || errCode(body) != protocol.CodeTooLarge {
+	if code, body := e.upload(a, post, "f.txt", "text/plain", big, false); code != 413 || errCode(body) != protocol.CodeTooLarge {
 		t.Errorf("too large: %d %s", code, body)
 	}
 	// A bad name.

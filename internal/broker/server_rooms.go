@@ -111,7 +111,7 @@ func (s *Server) roomAttach(w http.ResponseWriter, r *http.Request, session int6
 		s.writeErr(w, r, badRequest("malformed JSON in the post part"))
 		return
 	}
-	if err := s.store.CheckSeat(r.Context(), session); err != nil {
+	if err := s.store.CheckPost(r.Context(), session, req); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}

@@ -320,8 +320,13 @@ func TestRoomPostOnAReplacedTokenShowsTheReplacedNotice(t *testing.T) {
 	s1.m.Stop() // the mirror cannot see the 401 first; the post does
 	s2.mustOK("room_join", map[string]any{"room": "standup"})
 	text, isErr := s1.call("room_post", map[string]any{"kind": "info", "text": "hi"})
-	if !isErr || !strings.Contains(text, "took over this session's seat") || !strings.Contains(text, "room standup") || !strings.Contains(text, "You are not in a room") {
+	if !isErr || !strings.Contains(text, "took over this session's seat") || !strings.Contains(text, "room standup") || !strings.Contains(text, notJoined) {
 		t.Fatalf("post: %v %s", isErr, text)
+	}
+	// It must not tell the agent to rejoin: that would take the seat back
+	// (PR #2 review, finding 1).
+	if strings.Contains(text, "call room_join first") {
+		t.Fatalf("replaced post suggests a rejoin: %s", text)
 	}
 	if strings.Contains(text, "expired while this host was disconnected") {
 		t.Fatalf("generic notice: %s", text)

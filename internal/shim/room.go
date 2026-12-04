@@ -108,10 +108,14 @@ func isReplaced(err error) bool {
 func (t *Tools) roomToken() (string, bool) { tok := t.sess.Token(); return tok, tok != "" }
 
 // roomFail turns an error of a call that used the current token into the tool
-// result. A 401 drops the session first; the drop notice is prepended.
+// result. A 401 drops the session first; the drop notice is prepended. A
+// replaced session is not told to rejoin, which would take the seat back (R19).
 func (t *Tools) roomFail(ctx context.Context, tok, what string, err error) (*mcp.CallToolResult, toolOut, error) {
 	if errors.Is(err, client.ErrUnauthorized) {
 		t.sess.DropAfter401(ctx, tok, err)
+		if isReplaced(err) {
+			return t.fail(notJoined)
+		}
 		return t.fail(notInRoom)
 	}
 	return t.fail(what + roomErr(err))

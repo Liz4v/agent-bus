@@ -268,12 +268,14 @@ func (s *Session) drop(token, extra string, replaced bool) bool {
 		if rep.UnreadCount > 0 {
 			extra += fmt.Sprintf(" %d unread message(s)/event(s) from %s were discarded.", rep.UnreadCount, strings.Join(dedupe(rep.UnreadLabels), ", "))
 		}
-		s.AppendNotice(extra)
+		// The notice and its guard are set together, so a concurrent
+		// TakeNotice cannot deliver the one without clearing the other.
+		s.mu.Lock()
+		s.appendNoticeLocked(extra)
 		if replaced {
-			s.mu.Lock()
 			s.replacedPending = true
-			s.mu.Unlock()
 		}
+		s.mu.Unlock()
 	case rep.HadState:
 		s.AppendNotice(dropNotice(rep))
 	}
@@ -290,6 +292,11 @@ func (s *Session) drop(token, extra string, replaced bool) bool {
 func (s *Session) AppendNotice(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.appendNoticeLocked(text)
+}
+
+// appendNoticeLocked is AppendNotice with s.mu held.
+func (s *Session) appendNoticeLocked(text string) {
 	if s.notice != "" {
 		s.notice += "\n\n"
 	}

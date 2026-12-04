@@ -282,8 +282,11 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			if protocol.NameKey(me.roomName) != key {
 				return errInRoom(me.roomName)
 			}
+			// A join of the room the caller sits in is an update: an empty
+			// wake or context field keeps what is stored (clearing a field
+			// is room_update's job).
 			wake := req.Wake
-			newCtx := req.Context
+			newCtx := keepEmpty(me.ctx, req.Context)
 			v, err := tx.applyUpdate(session, me, &wake, &newCtx)
 			if err != nil {
 				return err
@@ -413,6 +416,19 @@ func (tx *Tx) accountOf(session int64) (int64, string, error) {
 		return 0, "", ErrUnauthorized
 	}
 	return id, name, err
+}
+
+// keepEmpty returns c with each empty field taken from base.
+func keepEmpty(base, c protocol.Context) protocol.Context {
+	for _, f := range []struct{ in, out *string }{
+		{&c.Remote, &base.Remote}, {&c.Branch, &base.Branch}, {&c.Commit, &base.Commit},
+		{&c.Directory, &base.Directory}, {&c.Note, &base.Note},
+	} {
+		if *f.in != "" {
+			*f.out = *f.in
+		}
+	}
+	return base
 }
 
 // applyUpdate changes the seat's wake level and context, announces what
@@ -605,53 +621,17 @@ func (s *Store) Post(ctx context.Context, session int64, req protocol.PostReques
 // every other seat with the per-recipient wake flag (R4, R5). att is the
 // post's attachment (nil for none).
 func (tx *Tx) insertPost(session int64, me seatInfo, req protocol.PostRequest, att *protocol.Attachment) (int64, error) {
-	if !protocol.ValidPostKind(req.Kind) {
-		return 0, badRequest("kind must be request, answer or info")
-	}
-	if req.Text == "" {
-		return 0, ErrEmpty
-	}
-	if len(req.Text) > protocol.MaxMessageBytes {
-		return 0, errTooLarge()
-	}
-	if req.Topic && req.Kind != protocol.PostKindInfo {
-		return 0, badRequest("a topic post must have kind info")
+	if err := validatePost(req); err != nil {
+		return 0, err
 	}
 	moderator := req.Moderator || req.Topic
-	if p := req.Pointer; p != nil {
-		if p.Repo == "" && p.Commit == "" && p.Path == "" {
-			return 0, badRequest("a pointer needs at least one of repo, commit and path")
-		}
-		if len(p.Repo) > protocol.MaxPointerField || len(p.Commit) > protocol.MaxPointerField || len(p.Path) > protocol.MaxPointerField {
-			return 0, badRequest(fmt.Sprintf("a pointer field exceeds the limit of %d bytes", protocol.MaxPointerField))
-		}
-	}
 	ms, err := tx.members(me.roomID, session)
 	if err != nil {
 		return 0, err
 	}
-	// Resolve `to` against the members, by key; store the members' spellings.
-	byKey := map[string]string{}
-	for _, m := range ms {
-		byKey[protocol.NameKey(m.Account)] = m.Account
-	}
-	selfKey := protocol.NameKey(me.account)
-	var to []string
-	toKeys := map[string]bool{}
-	for _, n := range req.To {
-		k := protocol.NameKey(n)
-		if k == selfKey {
-			return 0, badRequest("you cannot address yourself")
-		}
-		canon, ok := byKey[k]
-		if !ok {
-			return 0, errNotMember(n)
-		}
-		if toKeys[k] {
-			continue
-		}
-		toKeys[k] = true
-		to = append(to, canon)
+	to, toKeys, err := resolveTo(ms, me.account, req.To)
+	if err != nil {
+		return 0, err
 	}
 	toJSON := "[]"
 	if len(to) > 0 {
@@ -704,6 +684,60 @@ func (tx *Tx) insertPost(session int64, me seatInfo, req protocol.PostRequest, a
 		}
 	}
 	return postID, nil
+}
+
+// validatePost runs the checks that need only the request (R4), so an upload
+// can fail them before its file is read.
+func validatePost(req protocol.PostRequest) error {
+	if !protocol.ValidPostKind(req.Kind) {
+		return badRequest("kind must be request, answer or info")
+	}
+	if req.Text == "" {
+		return ErrEmpty
+	}
+	if len(req.Text) > protocol.MaxMessageBytes {
+		return errTooLarge()
+	}
+	if req.Topic && req.Kind != protocol.PostKindInfo {
+		return badRequest("a topic post must have kind info")
+	}
+	if p := req.Pointer; p != nil {
+		if p.Repo == "" && p.Commit == "" && p.Path == "" {
+			return badRequest("a pointer needs at least one of repo, commit and path")
+		}
+		if len(p.Repo) > protocol.MaxPointerField || len(p.Commit) > protocol.MaxPointerField || len(p.Path) > protocol.MaxPointerField {
+			return badRequest(fmt.Sprintf("a pointer field exceeds the limit of %d bytes", protocol.MaxPointerField))
+		}
+	}
+	return nil
+}
+
+// resolveTo resolves `to` against the members by key and returns the
+// members' spellings, deduplicated, with the set of their keys.
+func resolveTo(ms []memberRow, self string, names []string) ([]string, map[string]bool, error) {
+	byKey := map[string]string{}
+	for _, m := range ms {
+		byKey[protocol.NameKey(m.Account)] = m.Account
+	}
+	selfKey := protocol.NameKey(self)
+	var to []string
+	toKeys := map[string]bool{}
+	for _, n := range names {
+		k := protocol.NameKey(n)
+		if k == selfKey {
+			return nil, nil, badRequest("you cannot address yourself")
+		}
+		canon, ok := byKey[k]
+		if !ok {
+			return nil, nil, errNotMember(n)
+		}
+		if toKeys[k] {
+			continue
+		}
+		toKeys[k] = true
+		to = append(to, canon)
+	}
+	return to, toKeys, nil
 }
 
 // wakes is the per-recipient wake rule (R5).

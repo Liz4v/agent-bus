@@ -154,6 +154,51 @@ func TestRoomJoinOtherRoomIsRefusedAndSameRoomUpdates(t *testing.T) {
 	}
 }
 
+// Doug's PR #2 review, finding 2: a same-room join that leaves context fields
+// empty (a shim whose mirror missed the first join) must not wipe them.
+func TestRoomSameRoomJoinKeepsEmptyContextFields(t *testing.T) {
+	s, _ := openTestStore(t)
+	alice, bob := newRoomUser(t, s, "alice"), newRoomUser(t, s, "bob")
+	full := protocol.Context{Remote: "github.com/acme/api", Branch: "fix-login", Note: "I own the login bug"}
+	if _, _, err := s.JoinRoom(bg, alice.session, protocol.JoinRoomRequest{Room: "standup", Context: full}); err != nil {
+		t.Fatal(err)
+	}
+	joinRoom(t, s, bob, "standup", "")
+	roomRows(t, s, alice.session)
+	mine := func(v protocol.RoomView) protocol.Member {
+		t.Helper()
+		for _, m := range v.Members {
+			if m.You {
+				return m
+			}
+		}
+		t.Fatal("no own member entry")
+		return protocol.Member{}
+	}
+	// Only the wake level: the context stays, and bob hears only "wake".
+	v, _, err := s.JoinRoom(bg, alice.session, protocol.JoinRoomRequest{Room: "standup", Wake: protocol.WakeAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if me := mine(v); me.Context != full || me.Wake != protocol.WakeAll {
+		t.Fatalf("context wiped or wake not set: %+v", me)
+	}
+	rows := roomRows(t, s, bob.session)
+	if len(rows) != 1 || rows[0].Room.Event != protocol.EventWake {
+		t.Fatalf("bob should see one wake row: %+v", rows)
+	}
+	// One field given: it replaces that field only.
+	v, _, err = s.JoinRoom(bg, alice.session, protocol.JoinRoomRequest{Room: "standup", Context: protocol.Context{Branch: "fix-login-v2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := full
+	want.Branch = "fix-login-v2"
+	if me := mine(v); me.Context != want {
+		t.Fatalf("partial context: %+v", me.Context)
+	}
+}
+
 func TestRoomTakeover(t *testing.T) {
 	s, _ := openTestStore(t)
 	alice, bob := newRoomUser(t, s, "alice"), newRoomUser(t, s, "bob")

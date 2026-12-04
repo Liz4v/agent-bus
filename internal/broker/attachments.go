@@ -86,10 +86,23 @@ func receiveFile(r io.Reader, dir string, max int64) (tmpPath string, size int64
 	return f.Name(), n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// CheckSeat fails fast with the seat errors, before an upload is read.
-func (s *Store) CheckSeat(ctx context.Context, session int64) error {
+// CheckPost fails fast, before an upload's file is read, with the seat errors
+// and every post check that does not depend on the file. AttachPost checks
+// again, since the members may change while the file streams.
+func (s *Store) CheckPost(ctx context.Context, session int64, req protocol.PostRequest) error {
+	if err := validatePost(req); err != nil {
+		return err
+	}
 	return s.update(ctx, func(tx *Tx) error {
-		_, err := tx.seat(session)
+		me, err := tx.seat(session)
+		if err != nil {
+			return err
+		}
+		ms, err := tx.members(me.roomID, session)
+		if err != nil {
+			return err
+		}
+		_, _, err = resolveTo(ms, me.account, req.To)
 		return err
 	})
 }
