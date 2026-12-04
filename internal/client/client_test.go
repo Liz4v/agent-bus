@@ -27,6 +27,7 @@ type testBroker struct {
 	ts    *httptest.Server
 	pin   string
 	hits  atomic.Int64
+	srv   *broker.Server
 }
 
 func startBroker(t *testing.T) *testBroker {
@@ -37,7 +38,7 @@ func startBroker(t *testing.T) *testBroker {
 	}
 	t.Cleanup(func() { store.Close() })
 	srv := broker.NewServer(store, broker.NewTracker(nil), slog.New(slog.NewTextHandler(io.Discard, nil)))
-	tb := &testBroker{store: store}
+	tb := &testBroker{store: store, srv: srv}
 	h := srv.Handler()
 	tb.ts, tb.pin = testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tb.hits.Add(1)
@@ -161,17 +162,18 @@ func TestRoundTrip(t *testing.T) {
 }
 
 // An older broker has no /v1/name: its mux answers a plain-text 404, which the
-// client reports as code http_404 so the shim can say the broker is too old
-// (N12). The removed channel routes of a newer broker answer 410.
+// client reports as a MissingFeatureError so the shim can say the broker is
+// too old (N12). The removed channel routes of a newer broker answer 410.
 func TestUnknownRouteAndRemovedRouteCodes(t *testing.T) {
 	c, _ := newBroker(t)
 	tok, _, _ := c.CreateSession(bg)
 	var ae *APIError
-	err := c.do(bg, tok, "POST", "/v1/no-such-route", struct{}{}, nil, callTimeout)
-	if !errors.As(err, &ae) || ae.Status != 404 || ae.Code != "http_404" || ae.Message == "" {
-		t.Fatalf("unknown route: %+v %v", ae, err)
+	err := c.do(bg, "", tok, "POST", "/v1/no-such-route", struct{}{}, nil, callTimeout)
+	var mf *MissingFeatureError
+	if !errors.As(err, &mf) || mf.Status != 404 || mf.Feature != "" {
+		t.Fatalf("unknown route: %+v %v", mf, err)
 	}
-	err = c.do(bg, tok, "POST", "/v1/channels", struct{}{}, nil, callTimeout)
+	err = c.do(bg, "", tok, "POST", "/v1/channels", struct{}{}, nil, callTimeout)
 	if !errors.As(err, &ae) || ae.Status != 410 || ae.Code != protocol.CodeUpgradeRequired {
 		t.Fatalf("removed route: %+v %v", ae, err)
 	}

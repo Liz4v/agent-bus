@@ -24,6 +24,8 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Missing lists the features a negotiation refusal found absent.
+	Missing []string
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,15 +149,35 @@ func (t *Tools) fail(text string) (*mcp.CallToolResult, toolOut, error) { return
 
 const noName = "You have not claimed a name. Call claim_name first, with the name the user wants this session to be reachable as."
 
-// brokerTooOld reports whether a response is the client's code for a non-JSON
-// 404 or 405: the route does not exist, which means the broker is older than
-// this shim (N12).
-func brokerTooOld(ae *client.APIError) bool {
-	return ae.Code == "http_404" || ae.Code == "http_405"
+// brokerVersionText renders a broker version for a text: quoted, or the words for a
+// broker from before capability negotiation.
+func brokerVersionText(v string) string {
+	if v == "" {
+		return "a broker from before capability negotiation"
+	}
+	return "version " + strconv.Quote(v)
+}
+
+// missingFeatureText renders a MissingFeatureError for the agent. A broker
+// answer (Status 404/405) also marks the view stale, so the next gate
+// negotiates again; a local refusal (Status 0) never does.
+func (t *Tools) missingFeatureText(mf *client.MissingFeatureError) string {
+	if mf.Status == http.StatusNotFound || mf.Status == http.StatusMethodNotAllowed {
+		t.sess.MarkStale()
+	}
+	at := fmt.Sprintf("The broker at %s (%s)", mf.Broker, brokerVersionText(t.sess.BrokerVersion()))
+	switch mf.Feature {
+	case "":
+		return at + " is older than this agent-bus and lacks the name routes: ask the hostmaster to upgrade agent-bus. Tell the user."
+	case protocol.FeatureRooms:
+		return at + " does not support meeting rooms: ask the hostmaster to upgrade agent-bus. Tell the user. Messaging by name still works."
+	default:
+		return fmt.Sprintf("%s does not support the %q feature: ask the hostmaster to upgrade agent-bus. Tell the user.", at, mf.Feature)
+	}
 }
 
 // brokerErr renders a broker or transport error for the agent.
-func brokerErr(err error) string {
+func (t *Tools) brokerErr(err error) string {
 	var pe *client.PinError
 	if errors.As(err, &pe) {
 		return fmt.Sprintf("The broker's key fingerprint %s does not match the pinned %s. Only the human can resolve this: they run `agent-bus unpin` and then `agent-bus pin` for this broker, and restart this Claude Code / Hermes session. Do not run those commands yourself and do not edit the broker file.", pe.Got, pe.Expected)
@@ -164,11 +186,17 @@ func brokerErr(err error) string {
 	if errors.As(err, &acc) {
 		return acc.Error()
 	}
+	var ue *UpgradeError
+	if errors.As(err, &ue) {
+		return ue.Error()
+	}
+	var mf *client.MissingFeatureError
+	if errors.As(err, &mf) {
+		return t.missingFeatureText(mf)
+	}
 	var ae *client.APIError
 	if errors.As(err, &ae) {
 		switch {
-		case brokerTooOld(ae):
-			return fmt.Sprintf("The broker at %s is older than this agent-bus and does not support names; the broker must be upgraded. Tell the user.", ae.Broker)
 		case ae.Code == protocol.CodeNoName:
 			// The broker's text carries an upgrade hint meant for old shims.
 			return noName
@@ -221,7 +249,7 @@ func (t *Tools) claimName(ctx context.Context, _ *mcp.CallToolRequest, in claimA
 		return e
 	})
 	if err != nil {
-		return t.fail("Could not claim the name: " + brokerErr(err))
+		return t.fail("Could not claim the name: " + t.brokerErr(err))
 	}
 	_ = t.m.Refresh(ctx)
 	return t.ok(fmt.Sprintf(`You are now reachable as %s. Any session on this broker that knows the name can message you, so give the name to the user to pass on to whoever should write to you, and get the name of the session you want to write to from the user. Then call wake_command and run its command in the background, so an idle session is woken when a message arrives.`,
@@ -239,7 +267,7 @@ func (t *Tools) send(ctx context.Context, _ *mcp.CallToolRequest, in sendArgs) (
 		return t.fail(noName)
 	}
 	if err != nil {
-		return t.fail("Could not send: " + brokerErr(err))
+		return t.fail("Could not send: " + t.brokerErr(err))
 	}
 	return t.ok("Sent to " + in.Peer + ".")
 }
@@ -256,7 +284,7 @@ func (t *Tools) releaseName(ctx context.Context, _ *mcp.CallToolRequest, _ noArg
 		return t.ok(none) // the drop notice is prepended
 	}
 	if err != nil {
-		return t.fail("Could not release the name: " + brokerErr(err))
+		return t.fail("Could not release the name: " + t.brokerErr(err))
 	}
 	if resp.Released == "" {
 		return t.ok(none)
@@ -291,7 +319,7 @@ func (t *Tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readArgs) (
 			return t.fail("read was cancelled")
 		}
 		if rows, _ := t.m.Unread(); len(rows) == 0 {
-			return t.fail(brokerErr(err))
+			return t.fail(t.brokerErr(err))
 		}
 		prefix = fmt.Sprintf("agent-bus: the broker at %s is unreachable, so newer messages may be missing. Showing what already arrived on this host.\n\n", t.sess.Client().BaseURL())
 	}
@@ -341,7 +369,7 @@ func (t *Tools) read(ctx context.Context, _ *mcp.CallToolRequest, in readArgs) (
 	}
 	// 6. an empty result with a failing sync is an error, not silence.
 	if h := t.m.Snapshot().Health; h != nil {
-		return t.fail(brokerErr(h))
+		return t.fail(t.brokerErr(h))
 	}
 	return t.ok(prefix + noMessages)
 }

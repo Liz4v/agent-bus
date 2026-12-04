@@ -68,7 +68,13 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, protocol.AccountResponse{Name: a.Name, Status: a.Status, Hostmaster: a.Hostmaster})
+	resp := protocol.AccountResponse{Name: a.Name, Status: a.Status, Hostmaster: a.Hostmaster}
+	if a.Status == protocol.AccountActive {
+		// Versions are shown only to an approved account, never before.
+		b := s.build.Load()
+		resp.BrokerVersion, resp.Features = b.version, b.features
+	}
+	s.writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) adminList(w http.ResponseWriter, r *http.Request, _ int64, _ string) {

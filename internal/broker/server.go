@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Liz4v/agent-bus/internal/identity"
@@ -25,6 +26,7 @@ type Server struct {
 	store   *Store
 	tracker *Tracker
 	log     *slog.Logger
+	build   atomic.Pointer[build]
 }
 
 // NewServer wires the HTTP handlers to a store and a liveness tracker.
@@ -32,7 +34,9 @@ func NewServer(store *Store, tracker *Tracker, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{store: store, tracker: tracker, log: log}
+	s := &Server{store: store, tracker: tracker, log: log}
+	s.SetBuild("dev", protocol.BrokerRequires)
+	return s
 }
 
 type authed func(w http.ResponseWriter, r *http.Request, session int64)
@@ -50,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/subscribe", s.adminAuth(s.adminSubscribe))
 	mux.HandleFunc("POST /v1/sessions", s.createSession)
 	mux.HandleFunc("DELETE /v1/sessions/self", s.auth(s.deleteSelf))
+	mux.HandleFunc("POST /v1/sessions/self/features", s.auth(s.declareFeatures))
 	mux.HandleFunc("POST /v1/name", s.auth(s.claimName))
 	mux.HandleFunc("DELETE /v1/name", s.auth(s.releaseName))
 	mux.HandleFunc("POST /v1/messages", s.auth(s.send))
@@ -160,7 +165,7 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Error("internal error", "path", r.URL.Path, "err", err)
 		be = newErr(http.StatusInternalServerError, protocol.CodeInternal, "internal error")
 	}
-	s.writeJSON(w, be.Status, protocol.ErrorBody{Error: protocol.ErrorDetail{Code: be.Code, Message: be.Message}})
+	s.writeJSON(w, be.Status, protocol.ErrorBody{Error: protocol.ErrorDetail{Code: be.Code, Message: be.Message, Missing: be.Missing}})
 }
 
 // decode reads a JSON body limited to protocol.MaxBodyBytes.
@@ -176,27 +181,6 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	return true
-}
-
-// createSession authenticates the account credential and opens a session.
-func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
-	cred := bearer(r)
-	if cred == "" {
-		s.writeErr(w, r, ErrBadCredential)
-		return
-	}
-	accountID, account, err := s.store.SessionAccount(r.Context(), cred)
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	token, id, err := s.store.CreateSession(r.Context(), accountID)
-	if err != nil {
-		s.writeErr(w, r, err)
-		return
-	}
-	s.tracker.Touch(id)
-	s.writeJSON(w, http.StatusCreated, protocol.CreateSessionResponse{SessionToken: token, Account: account})
 }
 
 func (s *Server) deleteSelf(w http.ResponseWriter, r *http.Request, session int64) {
@@ -287,6 +271,7 @@ func (s *Server) sync(w http.ResponseWriter, r *http.Request, session int64) {
 			return
 		}
 	}
+	resp.BrokerVersion = s.build.Load().version
 	s.writeJSON(w, http.StatusOK, resp)
 }
 
@@ -319,6 +304,11 @@ type Config struct {
 	Log                *slog.Logger
 	// SweepInterval overrides the sweeper period (default protocol.SweepInterval).
 	SweepInterval time.Duration
+	// Version is the broker's build version (empty means "dev").
+	Version string
+	// RequiredFeatures are the features a client must declare (default
+	// protocol.BrokerRequires, which is empty).
+	RequiredFeatures []string
 	// Ready, if set, is called with the bound listen address once the broker
 	// accepts connections (used by tests).
 	Ready func(addr string)
@@ -450,7 +440,13 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	tlsLn := tls.NewListener(ln, identity.ServerTLSConfig(cert))
-	srv := HTTPServer(cfg.Addr, NewServer(store, tracker, log).Handler(), ctx)
+	server := NewServer(store, tracker, log)
+	requires := cfg.RequiredFeatures
+	if requires == nil {
+		requires = protocol.BrokerRequires
+	}
+	server.SetBuild(cfg.Version, requires)
+	srv := HTTPServer(cfg.Addr, server.Handler(), ctx)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(tlsLn) }()
 	log.Info("broker listening", "addr", ln.Addr().String(), "db", cfg.DBPath, "control", cfg.ControlPath)

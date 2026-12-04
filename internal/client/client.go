@@ -27,6 +27,8 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	// Missing lists the features a negotiation refusal found absent.
+	Missing []string
 }
 
 func (e *APIError) Error() string {
@@ -44,14 +46,17 @@ type Config struct {
 	BaseURL    string
 	Pin        string // broker key fingerprint ("SHA256:...")
 	Credential string // account credential
+	// Version is the build version stated when opening a session.
+	Version string
 }
 
 // Client talks to one broker over a pinned TLS connection. It is safe for
 // concurrent use.
 type Client struct {
-	base string
-	cred string
-	http *http.Client
+	base    string
+	cred    string
+	version string
+	http    *http.Client
 }
 
 // New returns a client for the broker in cfg. It refuses a non-https URL and
@@ -64,7 +69,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Pin == "" {
 		return nil, ErrNotPinned
 	}
-	return &Client{base: base, cred: cfg.Credential, http: &http.Client{Transport: pinnedTransport(cfg.Pin)}}, nil
+	return &Client{base: base, cred: cfg.Credential, version: cfg.Version, http: &http.Client{Transport: pinnedTransport(cfg.Pin)}}, nil
 }
 
 // BaseURL returns the broker address.
@@ -73,7 +78,9 @@ func (c *Client) BaseURL() string { return c.base }
 // CloseIdleConnections drops pooled connections.
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
-func (c *Client) do(ctx context.Context, token, method, path string, in, out any, timeout time.Duration) error {
+// do sends a JSON request. feature names the feature the route belongs to
+// ("" for the baseline); a code-less 404/405 becomes a MissingFeatureError.
+func (c *Client) do(ctx context.Context, feature, token, method, path string, in, out any, timeout time.Duration) error {
 	var body io.Reader
 	ctype := ""
 	if in != nil {
@@ -84,7 +91,7 @@ func (c *Client) do(ctx context.Context, token, method, path string, in, out any
 		body = bytes.NewReader(b)
 		ctype = "application/json"
 	}
-	return c.send(ctx, token, method, path, body, ctype, out, timeout)
+	return c.send(ctx, feature, token, method, path, body, ctype, out, timeout)
 }
 
 // apiError maps an error response onto an APIError.
@@ -93,11 +100,25 @@ func (c *Client) apiError(resp *http.Response, data []byte) *APIError {
 	ae := &APIError{Broker: c.base, Status: resp.StatusCode}
 	if json.Unmarshal(data, &eb) == nil && eb.Error.Code != "" {
 		ae.Code, ae.Message = eb.Error.Code, eb.Error.Message
+		if protocol.ValidFeatures(eb.Error.Missing) {
+			ae.Missing = eb.Error.Missing
+		}
 	} else {
 		ae.Code, ae.Message = "http_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(data))
 		if ae.Message == "" {
 			ae.Message = resp.Status
 		}
+	}
+	return ae
+}
+
+// respError maps an error response: a 404 or 405 with no broker error code is
+// the router's plain answer for an unknown route, which means the broker lacks
+// the feature of the request.
+func (c *Client) respError(feature string, resp *http.Response, data []byte) error {
+	ae := c.apiError(resp, data)
+	if (ae.Status == http.StatusNotFound || ae.Status == http.StatusMethodNotAllowed) && ae.Code == "http_"+fmt.Sprint(ae.Status) {
+		return &MissingFeatureError{Broker: c.base, Feature: feature, Status: ae.Status}
 	}
 	return ae
 }
@@ -116,7 +137,7 @@ func (c *Client) transportErr(ctx context.Context, err error) error {
 
 // send performs one request with an already built body and decodes a JSON
 // answer into out.
-func (c *Client) send(ctx context.Context, token, method, path string, body io.Reader, ctype string, out any, timeout time.Duration) error {
+func (c *Client) send(ctx context.Context, feature, token, method, path string, body io.Reader, ctype string, out any, timeout time.Duration) error {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -142,7 +163,7 @@ func (c *Client) send(ctx context.Context, token, method, path string, body io.R
 		return fmt.Errorf("broker %s: reading response: %w", c.base, err)
 	}
 	if resp.StatusCode >= 300 {
-		return c.apiError(resp, data)
+		return c.respError(feature, resp, data)
 	}
 	if len(data) == 0 && resp.StatusCode != http.StatusNoContent {
 		// Every broker success carries a JSON body except 204. An empty 2xx
@@ -162,8 +183,8 @@ const callTimeout = 15 * time.Second
 // CreateSession opens a session under the client's account credential and
 // returns its token and the account name.
 func (c *Client) CreateSession(ctx context.Context) (token, account string, err error) {
-	var out protocol.CreateSessionResponse
-	if err := c.do(ctx, c.cred, "POST", "/v1/sessions", struct{}{}, &out, callTimeout); err != nil {
+	out, err := c.OpenSession(ctx)
+	if err != nil {
 		return "", "", err
 	}
 	return out.SessionToken, out.Account, nil
@@ -171,33 +192,35 @@ func (c *Client) CreateSession(ctx context.Context) (token, account string, err 
 
 // DeleteSelf ends the session (clean exit).
 func (c *Client) DeleteSelf(ctx context.Context, token string) error {
-	return c.do(ctx, token, "DELETE", "/v1/sessions/self", nil, nil, callTimeout)
+	return c.do(ctx, "", token, "DELETE", "/v1/sessions/self", nil, nil, callTimeout)
 }
 
 // ClaimName claims a broker-wide name for the session. It returns the name the
 // session holds afterwards.
 func (c *Client) ClaimName(ctx context.Context, token, name string) (protocol.ClaimNameResponse, error) {
 	var out protocol.ClaimNameResponse
-	err := c.do(ctx, token, "POST", "/v1/name", protocol.ClaimNameRequest{Name: name}, &out, callTimeout)
+	err := c.do(ctx, "", token, "POST", "/v1/name", protocol.ClaimNameRequest{Name: name}, &out, callTimeout)
 	return out, err
 }
 
 // ReleaseName releases the session's name. Released is "" if it held none.
 func (c *Client) ReleaseName(ctx context.Context, token string) (protocol.ReleaseNameResponse, error) {
 	var out protocol.ReleaseNameResponse
-	err := c.do(ctx, token, "DELETE", "/v1/name", nil, &out, callTimeout)
+	err := c.do(ctx, "", token, "DELETE", "/v1/name", nil, &out, callTimeout)
 	return out, err
 }
 
 // Send sends text to the session that holds the name `to`.
 func (c *Client) Send(ctx context.Context, token, to, text string) error {
-	return c.do(ctx, token, "POST", "/v1/messages", protocol.SendRequest{To: to, Text: text}, nil, callTimeout)
+	return c.do(ctx, "", token, "POST", "/v1/messages", protocol.SendRequest{To: to, Text: text}, nil, callTimeout)
 }
 
 // Sync runs one sync. The HTTP timeout is the wait plus 10 s.
 func (c *Client) Sync(ctx context.Context, token string, req protocol.SyncRequest) (protocol.SyncResponse, error) {
 	var out protocol.SyncResponse
 	timeout := time.Duration(req.Wait)*time.Second + 10*time.Second
-	err := c.do(ctx, token, "POST", "/v1/sync", req, &out, timeout)
-	return out, err
+	if err := c.do(ctx, "", token, "POST", "/v1/sync", req, &out, timeout); err != nil {
+		return out, err
+	}
+	return out, c.checkBuild(out.BrokerVersion, nil)
 }

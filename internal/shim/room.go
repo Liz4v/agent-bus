@@ -88,14 +88,17 @@ func (t *Tools) registerRooms(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "room_leave", Description: roomLeaveDesc}, guard(t, t.roomLeave))
 }
 
-// roomErr renders a broker error of a room call. A non-JSON 404 or 405 gets
-// the rooms wording of the too-old message.
-func roomErr(err error) string {
-	var ae *client.APIError
-	if errors.As(err, &ae) && brokerTooOld(ae) {
-		return fmt.Sprintf("The broker at %s is older than this agent-bus and does not support meeting rooms; the broker must be upgraded. Tell the user. Messaging by name still works.", ae.Broker)
+// roomErr renders a broker error of a room call.
+func (t *Tools) roomErr(err error) string { return t.brokerErr(err) }
+
+// roomGate runs the rooms gate for a tool that holds token tok. ok is false
+// when the call must not go on, and the result is the failure to return.
+func (t *Tools) roomGate(ctx context.Context, tok, what string) (*mcp.CallToolResult, toolOut, error, bool) {
+	if err := t.sess.RequireFeature(ctx, tok, protocol.FeatureRooms); err != nil {
+		r, o, e := t.roomFail(ctx, tok, what, err)
+		return r, o, e, false
 	}
-	return brokerErr(err)
+	return nil, nil, nil, true
 }
 
 func isReplaced(err error) bool {
@@ -118,7 +121,7 @@ func (t *Tools) roomFail(ctx context.Context, tok, what string, err error) (*mcp
 		}
 		return t.fail(notInRoom)
 	}
-	return t.fail(what + roomErr(err))
+	return t.fail(what + t.roomErr(err))
 }
 
 func ctxOf(a roomJoinArgs) (protocol.Context, bool) {
@@ -189,6 +192,9 @@ func (t *Tools) roomJoin(ctx context.Context, _ *mcp.CallToolRequest, in roomJoi
 	ctxIn, _ := ctxOf(in)
 	var view protocol.RoomView
 	err := t.withSessionOpt(ctx, false, func(tok string) error {
+		if e := t.sess.RequireFeature(ctx, tok, protocol.FeatureRooms); e != nil {
+			return e
+		}
 		var e error
 		view, e = t.sess.Client().JoinRoom(ctx, tok, protocol.JoinRoomRequest{Room: in.Room, Wake: in.Wake, Context: ctxIn})
 		return e
@@ -197,7 +203,7 @@ func (t *Tools) roomJoin(ctx context.Context, _ *mcp.CallToolRequest, in roomJoi
 		if isReplaced(err) {
 			return t.fail(notJoined) // the drop notice is prepended
 		}
-		return t.fail("Could not join the room: " + roomErr(err))
+		return t.fail("Could not join the room: " + t.roomErr(err))
 	}
 	_ = t.m.Refresh(ctx)
 	return t.ok(RenderRoomView(view, protocol.ReadPageBytes) + t.wakeHint())
@@ -208,6 +214,17 @@ func (t *Tools) roomJoin(ctx context.Context, _ *mcp.CallToolRequest, in roomJoi
 // as an update (R8). done is false when the session turned out to be gone, and
 // the caller then joins normally.
 func (t *Tools) rejoinAsUpdate(ctx context.Context, tok string, in roomJoinArgs) (*mcp.CallToolResult, toolOut, error, bool) {
+	if err := t.sess.RequireFeature(ctx, tok, protocol.FeatureRooms); err != nil {
+		if errors.Is(err, client.ErrUnauthorized) {
+			if isReplaced(err) {
+				r, o, e := t.fail(notJoined)
+				return r, o, e, true
+			}
+			return nil, nil, nil, false // the session is gone: join normally
+		}
+		r, o, e := t.fail("Could not join the room: " + t.roomErr(err))
+		return r, o, e, true
+	}
 	cur, err := t.sess.Client().Room(ctx, tok, false)
 	if err != nil {
 		if errors.Is(err, client.ErrUnauthorized) {
@@ -222,7 +239,7 @@ func (t *Tools) rejoinAsUpdate(ctx context.Context, tok string, in roomJoinArgs)
 		if errors.As(err, &ae) && ae.Code == protocol.CodeNotInRoom {
 			return nil, nil, nil, false // the mirror was behind: join normally
 		}
-		r, o, e := t.fail("Could not join the room: " + roomErr(err))
+		r, o, e := t.fail("Could not join the room: " + t.roomErr(err))
 		return r, o, e, true
 	}
 	me, _ := myMember(cur)
@@ -249,6 +266,9 @@ func (t *Tools) roomPost(ctx context.Context, _ *mcp.CallToolRequest, in roomPos
 	tok, ok := t.roomToken()
 	if !ok {
 		return t.fail(notInRoom)
+	}
+	if r, o, e, ok := t.roomGate(ctx, tok, "Could not post: "); !ok {
+		return r, o, e
 	}
 	if !protocol.ValidPostKind(in.Kind) {
 		return t.fail("kind must be request, answer or info")
@@ -305,6 +325,9 @@ func (t *Tools) roomInfo(ctx context.Context, _ *mcp.CallToolRequest, in roomInf
 	if !ok {
 		return t.fail(notInRoom)
 	}
+	if r, o, e, ok := t.roomGate(ctx, tok, "Could not read the room: "); !ok {
+		return r, o, e
+	}
 	view, err := t.sess.Client().Room(ctx, tok, in.History)
 	if err != nil {
 		return t.roomFail(ctx, tok, "Could not read the room: ", err)
@@ -316,6 +339,9 @@ func (t *Tools) roomUpdate(ctx context.Context, _ *mcp.CallToolRequest, in roomU
 	tok, ok := t.roomToken()
 	if !ok {
 		return t.fail(notInRoom)
+	}
+	if r, o, e, ok := t.roomGate(ctx, tok, "Could not update: "); !ok {
+		return r, o, e
 	}
 	if in.Wake != "" && !protocol.ValidWake(in.Wake) {
 		return t.fail("wake must be quiet, normal or all")
@@ -351,13 +377,16 @@ func (t *Tools) roomLeave(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs)
 	if !ok {
 		return t.ok(none)
 	}
+	if r, o, e, ok := t.roomGate(ctx, tok, "Could not leave the room: "); !ok {
+		return r, o, e
+	}
 	resp, err := t.sess.Client().LeaveRoom(ctx, tok)
 	if errors.Is(err, client.ErrUnauthorized) {
 		t.sess.DropAfter401(ctx, tok, err)
 		return t.ok(none) // the drop notice is prepended
 	}
 	if err != nil {
-		return t.fail("Could not leave the room: " + roomErr(err))
+		return t.fail("Could not leave the room: " + t.roomErr(err))
 	}
 	if resp.Left == "" {
 		return t.ok(none)
@@ -424,6 +453,9 @@ func (t *Tools) roomFetch(ctx context.Context, _ *mcp.CallToolRequest, in roomFe
 	tok, ok := t.roomToken()
 	if !ok {
 		return t.fail(notInRoom)
+	}
+	if r, o, e, ok := t.roomGate(ctx, tok, "Could not fetch: "); !ok {
+		return r, o, e
 	}
 	if in.Attachment <= 0 {
 		return t.fail("attachment must be a positive id")

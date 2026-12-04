@@ -98,6 +98,10 @@ type Session struct {
 	mu     sync.Mutex // guards token and notice
 	token  string
 	notice string
+	view   brokerView // the broker as negotiated; cleared by a drop
+
+	// requireHook overrides protocol.ClientRequires (tests).
+	requireHook func() []string
 
 	onRegister func()
 	onDrop     func() DropReport
@@ -180,11 +184,13 @@ func (s *Session) Ensure(ctx context.Context) (string, error) {
 	if s.c == nil {
 		return "", errors.New("agent-bus is not set up: no broker client")
 	}
-	tok, _, err := s.c.CreateSession(ctx)
+	open, err := s.c.OpenSession(ctx)
 	if err != nil {
 		var ae *client.APIError
 		if errors.As(err, &ae) {
 			switch {
+			case ae.Code == protocol.CodeUpgradeRequired && ae.Status == 426:
+				return "", &UpgradeError{Side: UpgradeClient, Broker: s.c.BaseURL(), ClientVersion: s.c.Version(), Missing: ae.Missing}
 			case ae.Status == 403 && isAccountCode(ae.Code):
 				return "", &AccountError{Code: ae.Code}
 			case ae.Status == 401:
@@ -194,8 +200,15 @@ func (s *Session) Ensure(ctx context.Context) (string, error) {
 		}
 		return "", err
 	}
+	tok := open.SessionToken
+	view, err := s.negotiateLocked(ctx, tok, open)
+	if err != nil {
+		return "", err
+	}
+	// The token and the view are stored together, before the mirror starts.
 	s.mu.Lock()
 	s.token = tok
+	s.view = view
 	s.mu.Unlock()
 	if s.onRegister != nil {
 		s.onRegister()
@@ -258,6 +271,7 @@ func (s *Session) drop(token, extra string, replaced bool) bool {
 		return false
 	}
 	s.token = ""
+	s.view = brokerView{}
 	s.mu.Unlock()
 	var rep DropReport
 	if s.onDrop != nil {

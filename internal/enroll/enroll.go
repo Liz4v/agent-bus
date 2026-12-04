@@ -35,6 +35,8 @@ type Env struct {
 	Probe func(ctx context.Context, url string) (string, error)
 	// NewClient builds a pinned client (default client.New).
 	NewClient func(client.Config) (*client.Client, error)
+	// Version is this build's version, shown by status.
+	Version string
 
 	br *bufio.Reader
 }
@@ -311,6 +313,22 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode b
 	return nil
 }
 
+// printBroker prints the broker's version and features (sent to active
+// accounts only) and this host's version. A broker from before capability
+// negotiation sends neither.
+func (e *Env) printBroker(st protocol.AccountResponse) {
+	if st.BrokerVersion == "" {
+		e.printf("  broker:     unknown (a broker from before capability negotiation)\n  features:   names only\n")
+	} else {
+		e.printf("  broker:     version %q\n  features:   %s\n", st.BrokerVersion, strings.Join(append([]string{"names"}, st.Features...), ", "))
+	}
+	v := e.Version
+	if v == "" {
+		v = "dev"
+	}
+	e.printf("  this host:  agent-bus %q\n", v)
+}
+
 // Status shows the account name and state without printing the credential, and
 // refreshes the local hostmaster hint. It needs no terminal, so agents may run it.
 func (e *Env) Status(ctx context.Context, rawURL string) error {
@@ -348,6 +366,9 @@ func (e *Env) Status(ctx context.Context, rawURL string) error {
 		return err
 	}
 	e.printf("Broker %s\n  account:    %s\n  status:     %s\n  hostmaster: %v\n", url, st.Name, st.Status, st.Hostmaster)
+	if st.Status == protocol.AccountActive {
+		e.printBroker(st)
+	}
 	switch st.Status {
 	case protocol.AccountPending:
 		e.printf("The hostmaster has not approved this account yet.\n")

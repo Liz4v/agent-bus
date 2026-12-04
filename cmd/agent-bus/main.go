@@ -29,6 +29,17 @@ import (
 
 var version = "dev"
 
+// buildVersion is the version this binary reports and states in negotiation.
+// A stamped value that is empty or fails protocol.ValidVersion (only possible
+// with hand-written -ldflags) becomes "dev", so no session open of such a
+// build is refused and no client rejects such a broker's answers.
+func buildVersion() string {
+	if version == "" || !protocol.ValidVersion(version) {
+		return "dev"
+	}
+	return version
+}
+
 const usage = `usage: agent-bus <command> [flags]
 
 commands:
@@ -88,7 +99,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "usage: agent-bus hook stop\n")
 		return 2
 	case "version", "--version":
-		fmt.Fprintln(stdout, "agent-bus", version)
+		fmt.Fprintln(stdout, "agent-bus", buildVersion())
 		return 0
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
@@ -159,7 +170,7 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 		return 1
 	}
 	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir,
-		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }}
+		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
 	switch cmd {
 	case "pin":
 		err = env.Pin(ctx, *brokerURL)
@@ -214,7 +225,7 @@ func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
 	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control,
-		AttachmentsDir: *attachments, MaxAttachmentBytes: *maxAttach, Log: log}); err != nil {
+		AttachmentsDir: *attachments, MaxAttachmentBytes: *maxAttach, Log: log, Version: buildVersion()}); err != nil {
 		fmt.Fprintf(stderr, "agent-bus broker: %v\n", err)
 		return 1
 	}
@@ -244,6 +255,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 		var cfg client.Config
 		cfg, hostmaster, setupErr = shim.CheckSetup(*brokerURL, dir)
 		if setupErr == nil {
+			cfg.Version = buildVersion()
 			if c, err = client.New(cfg); err != nil {
 				setupErr = &shim.SetupError{Msg: "agent-bus cannot use the broker file: " + err.Error()}
 			}
@@ -268,7 +280,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	tools := shim.NewTools(sess, mirror, wakeInfo, setupErr, hostmaster)
 	tools.SetWakeError(wakeErr)
-	srv := tools.NewMCPServer(version)
+	srv := tools.NewMCPServer(buildVersion())
 	if err := tools.Run(ctx, srv, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(stderr, "agent-bus shim: %v\n", err)
 		return 1

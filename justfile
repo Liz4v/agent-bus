@@ -10,7 +10,17 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 broker_host := env("BROKER_HOST", "")
 broker_arch := env("BROKER_ARCH", "arm64")
-version := if os() == "windows" { `git describe --tags --always --dirty 2>$null; if (-not $?) { 'dev' }` } else { `git describe --tags --always --dirty 2>/dev/null || echo dev` }
+# The build version, from the VERSION file, the HEAD commit and the tree state
+# (C9): vX.Y.Z on a clean release commit, vX.Y.Z+dev.<rev7> on any other clean
+# commit, ".dirty" appended when the tree has changes (untracked files count,
+# since go build compiles them), and dev when there is no git information.
+head_rev := if os() == "windows" { `$r = git rev-parse HEAD 2>$null; if ($?) { $r }` } else { `git rev-parse HEAD 2>/dev/null || true` }
+dirty := if os() == "windows" { `(git status --porcelain 2>$null) -join ''` } else { `git status --porcelain 2>/dev/null || true` }
+base := trim(read("VERSION"))
+rev7 := replace_regex(head_rev, "^(.{7}).*$", "$1")
+dirty_tail := if dirty != "" { ".dirty" } else { "" }
+tail := if base =~ '\+dev$' { "." + rev7 + dirty_tail } else if dirty != "" { "+" + rev7 + ".dirty" } else { "" }
+version := if head_rev == "" { "dev" } else { "v" + base + tail }
 ldflags := "-s -w -X main.version=" + version
 exe := if os() == "windows" { ".exe" } else { "" }
 
@@ -21,6 +31,14 @@ race := if `go env CGO_ENABLED` == "1" { "-race" } else { "" }
 test:
     {{ if race == "" { "echo 'cgo is off (no C compiler?): running the tests without -race'" } else { "" } }}
     go test {{race}} -cover ./...
+
+# Print the version a build is stamped with.
+version:
+    @echo {{version}}
+
+# Cut a release: validate, commit VERSION, tag vX.Y.Z, open X.Y.Z+dev. Nothing is pushed.
+release v:
+    go run ./tools/release {{v}}
 
 [env("CGO_ENABLED", "0")]
 build:

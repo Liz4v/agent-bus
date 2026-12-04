@@ -555,7 +555,7 @@ func TestOldBrokerWithoutNamesGetsTheUpgradeText(t *testing.T) {
 	tb := newTestBroker(t)
 	e := newShimWith(t, tb, testClient(t, ts.URL, pin), nil, false)
 	text, isErr := e.call("claim_name", map[string]any{"name": "alice"})
-	if !isErr || !strings.Contains(text, "older than this agent-bus") || !strings.Contains(text, "must be upgraded") || !strings.Contains(text, ts.URL) {
+	if !isErr || !strings.Contains(text, "older than this agent-bus") || !strings.Contains(text, "ask the hostmaster to upgrade agent-bus") || !strings.Contains(text, ts.URL) {
 		t.Fatalf("claim against an old broker: err=%v %s", isErr, text)
 	}
 }

@@ -209,7 +209,10 @@ func TestRoomErrorMapping(t *testing.T) {
 	_, err = c.FetchAttachment(bg, "t", 1, io.Discard)
 	wantAPI(t, err, 410, protocol.CodeAttachmentGone)
 	_, err = c.FetchAttachment(bg, "t", 2, io.Discard)
-	wantAPI(t, err, 404, "http_404")
+	var mf *MissingFeatureError
+	if !errors.As(err, &mf) || mf.Status != 404 || mf.Feature != protocol.FeatureRooms {
+		t.Fatalf("got %v, want a rooms MissingFeatureError", err)
+	}
 	_, err = c.PostWithAttachment(bg, "t", protocol.PostRequest{Kind: "info", Text: "x"}, "f", "", strings.NewReader("x"))
 	wantAPI(t, err, 409, protocol.CodeNotInRoom)
 	_, err = c.Post(bg, "t", protocol.PostRequest{Kind: "info", Text: "x"})

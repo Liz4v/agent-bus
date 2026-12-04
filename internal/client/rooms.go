@@ -23,14 +23,14 @@ const attachmentTimeout = 10 * time.Minute
 // JoinRoom seats the session in a room, creating it if needed.
 func (c *Client) JoinRoom(ctx context.Context, token string, req protocol.JoinRoomRequest) (protocol.RoomView, error) {
 	var out protocol.RoomView
-	err := c.do(ctx, token, "POST", "/v1/room/join", req, &out, callTimeout)
+	err := c.do(ctx, protocol.FeatureRooms, token, "POST", "/v1/room/join", req, &out, callTimeout)
 	return out, err
 }
 
 // UpdateRoom changes the session's wake level or context in place.
 func (c *Client) UpdateRoom(ctx context.Context, token string, req protocol.UpdateRoomRequest) (protocol.RoomView, error) {
 	var out protocol.RoomView
-	err := c.do(ctx, token, "POST", "/v1/room/update", req, &out, callTimeout)
+	err := c.do(ctx, protocol.FeatureRooms, token, "POST", "/v1/room/update", req, &out, callTimeout)
 	return out, err
 }
 
@@ -41,21 +41,21 @@ func (c *Client) Room(ctx context.Context, token string, history bool) (protocol
 	if history {
 		path += "?history=1"
 	}
-	err := c.do(ctx, token, "GET", path, nil, &out, callTimeout)
+	err := c.do(ctx, protocol.FeatureRooms, token, "GET", path, nil, &out, callTimeout)
 	return out, err
 }
 
 // LeaveRoom takes the session out of its room. Left is "" if it sat in none.
 func (c *Client) LeaveRoom(ctx context.Context, token string) (protocol.LeaveRoomResponse, error) {
 	var out protocol.LeaveRoomResponse
-	err := c.do(ctx, token, "DELETE", "/v1/room", nil, &out, callTimeout)
+	err := c.do(ctx, protocol.FeatureRooms, token, "DELETE", "/v1/room", nil, &out, callTimeout)
 	return out, err
 }
 
 // Post adds a post to the session's room.
 func (c *Client) Post(ctx context.Context, token string, req protocol.PostRequest) (protocol.PostResponse, error) {
 	var out protocol.PostResponse
-	err := c.do(ctx, token, "POST", "/v1/room/posts", req, &out, callTimeout)
+	err := c.do(ctx, protocol.FeatureRooms, token, "POST", "/v1/room/posts", req, &out, callTimeout)
 	return out, err
 }
 
@@ -97,7 +97,7 @@ func (c *Client) PostWithAttachment(ctx context.Context, token string, req proto
 		pw.CloseWithError(err)
 	}()
 	var out protocol.PostResponse
-	err := c.send(ctx, token, "POST", "/v1/room/attachments", pr, mw.FormDataContentType(), &out, attachmentTimeout)
+	err := c.send(ctx, protocol.FeatureRooms, token, "POST", "/v1/room/attachments", pr, mw.FormDataContentType(), &out, attachmentTimeout)
 	pr.CloseWithError(err)
 	return out, err
 }
@@ -119,7 +119,7 @@ func (c *Client) FetchAttachment(ctx context.Context, token string, id int64, w 
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return protocol.Attachment{}, c.apiError(resp, data)
+		return protocol.Attachment{}, c.respError(protocol.FeatureRooms, resp, data)
 	}
 	name, err := url.PathUnescape(resp.Header.Get("X-Agent-Bus-Name"))
 	if err != nil {

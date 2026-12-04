@@ -447,11 +447,13 @@ func (m *Mirror) loop(ctx context.Context, gen int64, token string) {
 			}
 			if m.kick || len(m.waiters) > 0 {
 				m.mu.Unlock()
+				m.sess.NoteSyncFailure(token)
 				continue
 			}
 			sctx, stopSleep := context.WithCancel(ctx)
 			m.cancelPoll = stopSleep // a refresh or commit may cut the backoff short
 			m.mu.Unlock()
+			m.sess.NoteSyncFailure(token)
 			t := time.NewTimer(sleep)
 			select {
 			case <-t.C:
@@ -474,6 +476,7 @@ func (m *Mirror) loop(ctx context.Context, gen int64, token string) {
 		}
 		m.notifyLocked()
 		m.mu.Unlock()
+		m.sess.NoteBrokerVersion(token, resp.BrokerVersion)
 	}
 }
 

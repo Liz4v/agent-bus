@@ -46,6 +46,7 @@ type httpEnv struct {
 	s    *Store
 	logs *syncBuffer
 	tr   *Tracker
+	srv  *Server
 }
 
 func newHTTPEnv(t *testing.T) *httpEnv {
@@ -55,7 +56,7 @@ func newHTTPEnv(t *testing.T) *httpEnv {
 	srv := NewServer(s, tr, slog.New(slog.NewTextHandler(logs, nil)))
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &httpEnv{t: t, ts: ts, s: s, logs: logs, tr: tr}
+	return &httpEnv{t: t, ts: ts, s: s, logs: logs, tr: tr, srv: srv}
 }
 
 func (e *httpEnv) do(token, method, path string, body any) (int, []byte) {

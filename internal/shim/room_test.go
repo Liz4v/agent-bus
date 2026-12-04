@@ -342,9 +342,11 @@ func fakeRoomBroker(t *testing.T, view protocol.RoomView, body, sha string) *shi
 		switch {
 		case r.URL.Path == "/v1/sessions":
 			w.WriteHeader(201)
-			w.Write([]byte(`{"session_token":"tok","account":"a"}`))
+			w.Write([]byte(`{"session_token":"tok","account":"a","broker_version":"vtest","features":["rooms"]}`))
+		case r.URL.Path == "/v1/sessions/self/features":
+			w.Write([]byte(`{"broker_version":"vtest","features":["rooms"]}`))
 		case r.URL.Path == "/v1/sync":
-			json.NewEncoder(w).Encode(protocol.SyncResponse{Version: 1, Room: view.Room})
+			json.NewEncoder(w).Encode(protocol.SyncResponse{Version: 1, Room: view.Room, BrokerVersion: "vtest"})
 		case r.URL.Path == "/v1/room":
 			json.NewEncoder(w).Encode(view)
 		case strings.HasPrefix(r.URL.Path, "/v1/room/attachments/"):

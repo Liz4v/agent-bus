@@ -58,9 +58,64 @@ type harness struct {
 
 	mu    sync.Mutex
 	creds map[string]string // account name -> credential
+
+	ts      *httptest.Server
+	tracker *broker.Tracker
+	logs    *syncBuffer                  // the broker's log
+	handler atomic.Pointer[http.Handler] // the current broker handler; restart swaps it
+	// failSync makes every sync request drop its connection (a broker that is
+	// down for the long-polls only); syncFails counts them.
+	failSync  atomic.Bool
+	syncFails atomic.Int64
+}
+
+// syncBuffer is a bytes.Buffer safe for a logger.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// harnessOpts sets the broker's build. The zero value is a broker of version
+// "dev" requiring nothing.
+type harnessOpts struct {
+	Version          string
+	RequiredFeatures []string
 }
 
 func newHarness(t *testing.T) *harness {
+	t.Helper()
+	return newHarnessOpts(t, harnessOpts{})
+}
+
+// newServer builds a broker Server of the given build over the harness store.
+func (h *harness) newServer(opts harnessOpts) http.Handler {
+	srv := broker.NewServer(h.store, h.tracker, slog.New(slog.NewTextHandler(h.logs, nil)))
+	srv.SetBuild(opts.Version, opts.RequiredFeatures)
+	return srv.Handler()
+}
+
+// restart swaps in a new broker Server of another build on the same store and
+// drops the open connections, so long-polls break as in a real restart.
+func (h *harness) restart(opts harnessOpts) {
+	h.t.Helper()
+	next := h.newServer(opts)
+	h.handler.Store(&next)
+	h.ts.CloseClientConnections()
+}
+
+func newHarnessOpts(t *testing.T, opts harnessOpts) *harness {
 	t.Helper()
 	store, err := broker.OpenStore(filepath.Join(t.TempDir(), "e2e.db"), nil, nil)
 	if err != nil {
@@ -70,13 +125,19 @@ func newHarness(t *testing.T) *harness {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store.SetLogger(quiet)
 	store.SetAttachments(filepath.Join(t.TempDir(), "attachments"), protocol.DefaultMaxAttachmentBytes)
-	h := &harness{t: t, store: store, creds: map[string]string{}}
-	inner := broker.NewServer(store, broker.NewTracker(nil), quiet).Handler()
+	h := &harness{t: t, store: store, creds: map[string]string{}, tracker: broker.NewTracker(nil), logs: &syncBuffer{}}
+	inner := h.newServer(opts)
+	h.handler.Store(&inner)
 	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sync" && h.failSync.Load() {
+			h.syncFails.Add(1)
+			panic(http.ErrAbortHandler)
+		}
 		n, _ := h.hits.LoadOrStore(r.Header.Get("Authorization"), new(atomic.Int64))
 		n.(*atomic.Int64).Add(1)
-		inner.ServeHTTP(w, r)
+		(*h.handler.Load()).ServeHTTP(w, r)
 	}))
+	h.ts = ts
 	h.url, h.pin = ts.URL, pin
 	// Claim the hostmaster through an issued code, as the real flow does.
 	code, mode, err := store.IssueClaim(bg)
@@ -91,9 +152,12 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-func (h *harness) client(cred string) *client.Client {
+func (h *harness) client(cred string) *client.Client { return h.clientVersion(cred, "") }
+
+// clientVersion is client with the build version the client states.
+func (h *harness) clientVersion(cred, version string) *client.Client {
 	h.t.Helper()
-	c, err := client.New(client.Config{BaseURL: h.url, Pin: h.pin, Credential: cred})
+	c, err := client.New(client.Config{BaseURL: h.url, Pin: h.pin, Credential: cred, Version: version})
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -124,6 +188,12 @@ func (h *harness) account(name string) string {
 func startShim(t *testing.T, h *harness, tag string) *peer {
 	t.Helper()
 	return startShimOpts(t, h, tag, shim.WakeOptions{})
+}
+
+// startShimVersion starts a shim that states the given build version.
+func startShimVersion(t *testing.T, h *harness, tag, version string) *peer {
+	t.Helper()
+	return startShimWith(t, h.clientVersion(h.account("acct-"+tag), version), tag, shim.WakeOptions{}, nil, false)
 }
 
 // startShimOpts is startShim with explicit wake options (nil RuntimeDir gets a

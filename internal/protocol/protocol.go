@@ -77,13 +77,34 @@ type ErrorBody struct {
 type ErrorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Missing lists the features a negotiation refusal found absent.
+	Missing []string `json:"missing,omitempty"`
 }
 
 // POST /v1/sessions
-type CreateSessionRequest struct{}
+type CreateSessionRequest struct {
+	// Version is the client's build version ("" from a client that predates
+	// capability negotiation).
+	Version string `json:"version,omitempty"`
+}
 type CreateSessionResponse struct {
 	SessionToken string `json:"session_token"`
 	Account      string `json:"account"`
+	// BrokerVersion is empty only for a broker that predates negotiation.
+	BrokerVersion string `json:"broker_version,omitempty"`
+	// Features is the broker's feature list, set when the two are not the
+	// same build.
+	Features []string `json:"features,omitempty"`
+}
+
+// POST /v1/sessions/self/features: the second negotiation step.
+type FeaturesRequest struct {
+	Version  string   `json:"version"`
+	Features []string `json:"features"`
+}
+type FeaturesResponse struct {
+	BrokerVersion string   `json:"broker_version"`
+	Features      []string `json:"features"`
 }
 
 // POST /v1/name
@@ -141,6 +162,8 @@ type SyncResponse struct {
 	AdminSubscribed bool `json:"admin_subscribed,omitempty"`
 	// Room is the room the session sits in, or "" when it sits in none.
 	Room string `json:"room,omitempty"`
+	// BrokerVersion is the broker's build version.
+	BrokerVersion string `json:"broker_version,omitempty"`
 }
 
 // Wake socket protocol (D7). The client sends "WAIT\n" or "STATUS\n" and the

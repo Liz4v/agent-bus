@@ -51,3 +51,26 @@ func TestNewLoggerLevels(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildVersionFallsBackToDev(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	for in, want := range map[string]string{
+		"v0.1.0":                   "v0.1.0",
+		"v0.1.0+dev.abc1234.dirty": "v0.1.0+dev.abc1234.dirty",
+		"":                         "dev",
+		"has space":                "dev",
+		strings.Repeat("x", 65):    "dev",
+		"tab\there":                "dev",
+	} {
+		version = in
+		if got := buildVersion(); got != want {
+			t.Errorf("buildVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+	version = "has space"
+	var out bytes.Buffer
+	if code := run([]string{"version"}, strings.NewReader(""), &out, &out); code != 0 || out.String() != "agent-bus dev\n" {
+		t.Errorf("version printed %q (exit %d)", out.String(), code)
+	}
+}
