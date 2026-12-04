@@ -12,6 +12,8 @@
 - The shim notices a broker version change while its session stays open and negotiates again.
 - The broker logs each client's build version (and features when exchanged).
 - `agent-bus status` shows the broker's build version and features.
+- SemVer release tags `v0.x.y`, starting at `v0.1.0`, and a `just` recipe that validates and creates them locally.
+- A checked-in record of the current version, read by every build path.
 
 ## MODIFIED
 
@@ -20,6 +22,9 @@
 - **The room tools on a broker without rooms fail with a vague 404** → **they refuse with "this broker does not support rooms: ask the hostmaster to upgrade agent-bus".**
 - **`agent-bus status` reports the account status only** → **it also shows the broker's build version and features (or "unknown, names-only" for a broker from before this change).**
 - **`upgrade_required` is used only by the removed channel routes (410)** → **it is also the refusal code for negotiation, on either side.**
+
+- **`just build` reports `git describe --tags --always --dirty` (a bare hash, since no tag exists), and Nix reports `shortRev`/`dirtyShortRev`** → **both derive the version from the checked-in record: the release version on a clean release commit, a distinct non-release version elsewhere, marked dirty when the tree is dirty.**
+- **`agent-bus version` prints a hash or `dev`** → **it prints the release version, or the non-release or dirty form.**
 
 ## REMOVED
 

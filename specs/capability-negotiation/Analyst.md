@@ -4,11 +4,13 @@
 
 ## Goal / Outcome
 
-**Scope classification:** Large. It touches the wire protocol, the broker, the typed client, the shim's tools, the CLI's `status`, both skills, the README and `CLAUDE.md`. There is no new domain or architectural pattern. Phase 3 is `sdd-critic` with at least 2 rounds.
+**Scope classification:** Large. It touches the wire protocol, the broker, the typed client, the shim's tools, the CLI's `status`, the build (`justfile`, `flake.nix`), both skills, the README and `CLAUDE.md`. There is no new domain or architectural pattern. Phase 3 is `sdd-critic` with at least 2 rounds.
 
 Today a client and the broker never tell each other what they are. Opening a session sends an empty body and gets back only a token and an account name. The only version signal is the fixed `/v1` path prefix and the 410 `upgrade_required` on the removed channel routes. So when the two sides differ, the agent gets a vague failure. A new shim calling the meeting-room routes on a broker without rooms gets Go's plain-text 404, not "upgrade the broker". Neither the hostmaster nor the user can tell which version is on the other side.
 
 The change lets each side learn the other's build version and, when the versions differ, its features. A missing feature is then reported in plain words naming the side that needs upgrading, and the broker can refuse a client that is too old. It serves the agents (clear errors), the supervisors running `agent-bus status`, and the hostmaster deciding when old clients can be dropped.
+
+The build version itself is weak today. The repo has no tags, so `just build` reports a bare commit hash, a Nix build reports the same hash from another source, and a plain `go build` reports `dev`. Two dirty builds of one commit both report `<hash>-dirty` even when their code differs, which would make negotiation skip the feature exchange wrongly. The change also brings formal SemVer release versions (`v0.x.y`), so the version people compare before a meeting and the one negotiation exchanges is a release name, the same from every build path.
 
 ## Scope
 
@@ -20,7 +22,10 @@ The change lets each side learn the other's build version and, when the versions
 - Clients that declare nothing (every shim deployed today) are accepted as names-only.
 - `agent-bus status` shows the broker's build version and features through the authenticated call it already makes.
 - A route the broker does not know, met mid-session, reported as a missing feature instead of a raw 404.
-- Updates to both skills, the README and `CLAUDE.md` for every behaviour change, per the `CLAUDE.md` check.
+- Formal release versions: SemVer 2.0 tags `vMAJOR.MINOR.PATCH`, pre-1.0 for now, the first being `v0.1.0` on the release that ships rooms and negotiation.
+- A checked-in record of the current version, which every build path (`just`, the Nix flake) uses, so a release commit reports the same version whichever way it was built.
+- A `just` recipe a human runs to cut a release: it validates the version and the tree, and creates an annotated tag locally.
+- Updates to both skills, the README and `CLAUDE.md` for every behaviour change, per the `CLAUDE.md` check, plus a short "Releasing" note in the README.
 
 **Excluded (non-goals):**
 - Any unauthenticated "hello" endpoint, or version information reachable before an account is approved (`pin`, `register`, `claim` don't change).
@@ -31,6 +36,9 @@ The change lets each side learn the other's build version and, when the versions
 - Negotiation between the shim and `wait`, the Stop hook or the Hermes sidecar (they talk to the shim's local socket, not to the broker).
 - Removing any existing feature or making any feature required today. The mechanism to require one exists, but the names-only baseline is the only thing a client must support for now.
 - Hostmaster tools to list connected client versions.
+- Pushing tags, a CI release workflow, GitHub Releases or published binaries. The recipe stops at a local tag.
+- A changelog, or any compatibility promise attached to MAJOR/MINOR/PATCH. The scheme names releases. Negotiation still never orders versions.
+- Retro-tagging past commits.
 
 ## Behaviour
 
@@ -57,13 +65,27 @@ The change lets each side learn the other's build version and, when the versions
 - When `agent-bus status` reaches the broker, it must show the broker's build version, and the broker's features.
 - When a negotiation happens, the broker must log the client's build version and, when exchanged, its features, so the hostmaster can tell which client versions are still in use.
 
+**Build versions**
+- When a binary is built from a release commit with a clean tree, by `just` or by the Nix flake, it must report exactly that release's version (`v0.1.0`), and both build paths must report the same string.
+- When a binary is built from any other commit, it must report a version that differs from every release's and from other commits' versions, and that shows it is not a release.
+- When a binary is built from a tree with uncommitted changes, its version must be marked dirty.
+- When a binary is built without the build paths' version stamping (a plain `go build` or `go install`), it must report `dev`.
+- `agent-bus version` must print the same string the binary sends in negotiation.
+
+**Cutting a release**
+- When a human runs the release recipe with a version, the recipe must refuse unless that version is valid SemVer `MAJOR.MINOR.PATCH` with no pre-release or build suffix, no tag of that name exists, the version is greater than the latest existing release tag, and the working tree is clean.
+- When the checks pass, the recipe must make the recorded version equal the new version in a commit and create an annotated `v`-prefixed tag on that commit. It must not push.
+- When the recipe fails at any check, it must leave the tree, the recorded version and the tags unchanged.
+
 **Broker changes while a session is open**
 - When the broker restarts with a different build version while a shim keeps its session, the shim must notice the change before its next tool call that depends on a feature, and negotiate again.
 
 ## Rules & Constraints
 
 - Negotiation happens only on authenticated routes: the session-open call (account credential) and the second step (session token). Nothing about versions or features is served to unauthenticated callers.
-- Build versions are compared only for equality. `dev` and the empty string never count as equal to anything, including themselves.
+- Build versions are compared only for equality. `dev`, the empty string and any version marked dirty never count as equal to anything, including themselves.
+- A version is a tag name and nothing more. Negotiation never parses it as SemVer or orders it. Only the release recipe interprets the SemVer form.
+- The release recipe follows the `justfile` convention: every line valid in both `sh` and Windows PowerShell.
 - Features are named and independent: one missing feature must never disable another.
 - The names-only baseline is what "no declaration" means on either side, and it must match exactly what today's 1-to-1 name tools need.
 - A declaration is informational for serving requests. The only enforcement points are the refusals above.
@@ -80,6 +102,13 @@ The change lets each side learn the other's build version and, when the versions
 | Shim from before this change, new broker | The shim states no version and is accepted as names-only. Its tools work as today. |
 | Both sides on the same release version | No feature exchange. Everything the build supports is available. |
 | Both sides report `dev` (local builds, tests) | Counted as a mismatch, so features are exchanged. |
+| Both sides built dirty from the same commit (`…-dirty`) | Counted as a mismatch, like `dev`, so features are exchanged even though the strings are equal. |
+| The same release commit built by `just` on one side and by Nix on the other | Both report the release version, so they match and nothing is exchanged. |
+| A commit after a release, built by `just` and by Nix | Both report the same non-release version, so they match. |
+| A commit after a release on one side, the release on the other | The versions differ, so features are exchanged. |
+| A broker built from before this change (bare hash) talking to a shim built after it | The versions differ, so features are exchanged. Nothing breaks. |
+| Release recipe run on a dirty tree, with an existing tag, a lower version, or `1.2` / `v1.2.3-rc1` | Refused with a message naming the failed check. Nothing changes. |
+| Release recipe run where no tags exist yet | Any valid version is accepted, the first one being `0.1.0`. |
 | The second step never comes (client crashed between the calls) | The session behaves like any other session: the sweeper's normal grace and reaping apply. Until the client declares, the broker serves it by what it supports (declaration does not gate). |
 | A client declares a feature name the broker doesn't know | It is ignored. It is not an error. |
 | Broker upgraded while a shim session is open | The shim notices the new version and negotiates again before a feature-dependent call. Newly gained features become usable. |
@@ -102,6 +131,11 @@ The change lets each side learn the other's build version and, when the versions
 | How is a `dev` build treated? | `dev` (and empty) never matches, so its features are always exchanged. |
 | Does `agent-bus status` show the broker's version and features? | Yes, through the authenticated account call it already makes. |
 | Which branch? | `meeting-room` (PR #2), so rooms ship with a clear "broker too old" message. |
+| Do we have formal semver? | No (2026-12-03): no tags, versions are `git describe` hashes or `dev`. It is now in scope. |
+| How are dirty builds treated? | Like `dev`: a dirty version never matches, itself included. |
+| Version scheme and start? | SemVer 2.0 tags `v0.x.y`, first `v0.1.0` on the release that ships rooms and negotiation. |
+| How is a release tagged? | Manually, through a `just` recipe that validates and creates an annotated tag locally. No push, no CI release. |
+| What does a Nix build report, since flakes can't see tags? | The version comes from a checked-in record that both `just` and Nix read, so a release commit reports the same string from either. |
 
 ## Git Baseline
 

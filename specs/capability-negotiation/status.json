@@ -1,0 +1,11 @@
+{
+  "feature": "capability-negotiation",
+  "status": "ready",
+  "current_step": 0,
+  "total_steps": 30,
+  "completed_steps": [],
+  "errors": [],
+  "notes": [
+    "Critic round 1 (2026-12-03): 6B/8W/5N applied, 2 decisions open, verdict Blockers fixed, verify next round."
+  ]
+}

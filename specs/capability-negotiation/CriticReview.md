@@ -1,0 +1,63 @@
+# Critic Review: Capability negotiation
+
+> Phase 3 — Plan stress-test, in rounds. Newest round first.
+
+## Round 1 — 2026-12-03
+
+**Summary:** The approach is sound and fits the codebase: authenticated routes, `s.auth`, `Store.DeleteSelf`, the mirror's sync loop, and `Session` owning the token. Checked against the code, six things would have broken during implementation or contradicted the Analyst:
+- Every test broker built with `NewServer` would answer no version, so new shims would take it for a pre-negotiation broker and every existing room test would fail.
+- `GET /v1/account` would show the broker's version to unapproved accounts.
+- `RequireFeature` would deadlock by dropping while holding `s.reg`.
+- The shim's real `client.Config` comes from `CheckSetup` and would never carry the version.
+- The e2e refusal case could never refuse, because a same-version shim skips step 2.
+- Nix cannot read an untracked `VERSION`.
+
+Several smaller gaps were also patched: `FetchAttachment`, `APIError.Missing`, `brokerErr`'s missing session access, `tracker.Forget`, the C6 order relative to auth, and README sections the plan did not name. Two items are 🔷 decisions for the user: untracked files and dirtiness (D1), and the restart window (D2). Data integrity: no schema change, and the refusal reuses `DeleteSelf`. Parallelisation: the declared locks hold, and step 14 now also touches `admin.go` (same track as 15). Scope: none found.
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Verification / Correctness | `NewServer` (used by the shim, e2e, client and enroll tests) never calls `SetBuild`, so `broker_version` defaults to `""` and is omitted. A new shim then treats every test broker as a pre-negotiation broker (names-only), and every existing room test in `internal/shim` and `internal/e2e` fails. It also breaks the Analyst's meaning of "no version = broker from before this change". | Architect C5 (new broker never answers an empty version; default `dev`); tasks step 5, step 7 test |
+| B2 | Security / Scope | `GET /v1/account` answers pending, rejected, expired and removed accounts (`AccountByCredential`), so C5 would hand the broker version and features to an account that was never approved. The Analyst non-goals exclude that. | Architect C5, C11; tasks steps 6, 7, 17, 18, 28 |
+| B3 | Correctness (deadlock) | C7 has `RequireFeature` run under the registration mutex and drop on a 401 or 426. `drop`/`DropAfter401` take `s.reg` (`session.go`), and `sync.Mutex` is not re-entrant. | Architect C7 "Lock rule"; tasks step 11 |
+| B4 | Verification | The shim's `client.Config` is built by `shim.CheckSetup` (`tools.go:439`) with no version. Without an explicit assignment in `runShim`, the shim would always open with an empty version, contrary to "a client must state its build version". | Architect Files to Modify (`main.go`, `tools.go`); tasks step 19 |
+| B5 | Testing | Step 20's refusal case used `RequiredFeatures: ["zz"]` with every side on `v9.9.9`. On the same build there is no step 2, so nothing is ever refused and the test cannot pass. The e2e harness also had no version options, no log capture and no restart. | tasks step 20 (mismatched versions, harness extensions); Architect Files to Modify (`e2e_test.go`) |
+| B6 | Verification (build) | A flake sees only git-tracked files, so `builtins.readFile ./VERSION` fails while `VERSION` is untracked. That breaks step 22's `nix flake check` and step 30's `nix build`. | Architect C9; tasks steps 22, 30 |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Completeness | Step 10 tests read `Missing` from the 426, but no step added `APIError.Missing` or bounded it. The list is rendered to the agent, so it is data that must be bounded. | Architect C8; tasks steps 9, 10 |
+| W2 | Architecture fit | `brokerErr`/`roomErr` are free functions without the session, yet C8 needs the session's broker version and has to mark the view stale. There are 19 call sites, including `admin.go`, which the plan did not list. | Architect C8, Files to Modify (`admin.go`); tasks step 14 |
+| W3 | Correctness | `FetchAttachment` bypasses `send` and calls `apiError` itself, so its plain 404 would have stayed `http_404`. | Architect C8; tasks steps 9, 10 |
+| W4 | Data integrity | The 426 path calls `Store.DeleteSelf`, which does not forget liveness: the `deleteSelf` handler calls `tracker.Forget` separately. Without it, the tracker keeps a deleted id. | Architect C4; tasks steps 4, 7 |
+| W5 | Security | C6's refusal (with its `missing` list) had no stated order relative to the credential check. It must come after `SessionAccount`. Also, today's `decode` rejects an empty body (`io.EOF`), which C3 says reads as `{}`. | Architect C3; tasks step 4 |
+| W6 | Testing | The test broker answers `dev` from step 5 on, so request counts in `session_test.go` change at step 12. Step 12's "existing tests green" would fail until step 16, which was where the plan made the adjustment. | tasks steps 12, 16 |
+| W7 | Completeness (docs) | README "Upgrading to rooms" and step 3 of "Upgrading to name addressing" describe the old too-old messages and upgrade path, and step 28 did not list them. After this change, a broker built with rooms but before negotiation counts as names-only. `SKILL.md` line 45 has the same wording. | Architect C12; tasks steps 26, 28 |
+| W8 | Correctness | `room_join` on a room the mirror already holds goes through `rejoinAsUpdate` (`Room` + `UpdateRoom`) before the planned gate. That breaks "refuse without reaching the broker" when the view lacks rooms. | tasks step 15 |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Verification | `agent-bus version` prints `agent-bus <v>`, not the bare string `just version` prints, so the step 21 and step 30 comparisons were wrong as written. Step 21's "clean tree" check cannot pass mid-implementation. | tasks steps 21, 30 |
+| N2 | Verification | On a Windows CRLF checkout, `read("VERSION")` would keep the `\r`. Use `trim`. `read` needs just ≥ 1.39, and `mise.toml` pins 1.59. | Architect C9; tasks step 21 |
+| N3 | Testing | `tools/release` tests need a `git` binary, and `go test ./...` runs them on every CI OS. Skip them when git is absent. | Architect C10; tasks step 24 |
+| N4 | Architecture fit | The `UpgradeError` texts need the client's own version. Add `(*client.Client).Version()`. | Architect C7; tasks step 8 |
+| N5 | Correctness | Analyst edge case 1 calls a pre-negotiation broker a "meeting-room build", which does serve rooms, yet it is reported as names-only. That is consistent with the Analyst rule ("no version = names-only"). The consequence is an upgrade order: broker first. | Covered by W7's README and skill wording. Analyst text left as approved. |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| D1 | 🟡 | C9 ignores untracked files when deciding dirtiness, but `go build` (via `just`) compiles an untracked `.go` file. Two `just` builds of one commit can report the same clean version with different code, which is the false match the Analyst set out to prevent ("uncommitted changes must be marked dirty"). Changing this overturns an approved C9 choice. | (a) `just` counts untracked, non-ignored files as dirty, and Nix is unchanged (it never sees them); (b) keep C9 as is | (a): the only cost is an extra feature exchange for dev builds in a tree with stray files |
+| D2 | 🟡 | Risk 4 is still open ("Acceptable?"). Stale detection runs only on the next successful sync. A feature call between a broker restart and that sync uses the old view, so after an upgrade rooms are refused locally. The Analyst requires noticing the change "before its next tool call that depends on a feature". | (a) any failed sync marks the view stale, and the gate then always re-declares (a code-less 404/405 from the declare route means names-only); (b) accept the window and reword the Analyst to "within one sync" | (a): it meets the Analyst for one extra request after a network blip, and only on room calls |
+
+### Overrides earlier rounds
+- none
+
+### Residual risks (couldn't be verified offline)
+- Nix's dirty flag on a staged-but-uncommitted file, compared with `git status --porcelain --untracked-files=no`. Both should report dirty. Confirm in step 30.
+- `buildGoModule`'s check phase is limited to `subPackages`, so the `tools/release` tests (which need git) should not run inside the Nix sandbox. Confirm in step 30.
+- The C2 suffix check relies on every dirty form ending in `dirty`. Re-check if the C9 formula changes.
+
+### Verdict
+Blockers fixed, verify next round
