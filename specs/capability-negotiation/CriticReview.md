@@ -2,6 +2,84 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 2 — 2026-12-03
+
+**Summary:** Round 1's fixes hold against the code:
+- `NewServer` defaults to `dev`;
+- the account fields are shown only to active accounts;
+- the lock rule matches `drop`, which takes `s.reg`;
+- `main.go` sets `cfg.Version`;
+- the e2e refusal case uses mismatched versions;
+- `trim(read("VERSION"))` resolves from a subdirectory under just 1.59 (checked).
+
+D1 and D2 were already applied in round 1, so nothing carried over. This round found two blockers.
+- **B1:** a shim test stub serves rooms but no `broker_version`, so the new gate would break every `room_fetch` test.
+- **B2:** C8 marked the view stale on every rendered missing-feature error, including the gate's own local refusal. Every room call on an old broker would then send a declaration first, against "refuse without reaching the broker".
+
+The warnings fill gaps in C7:
+- step-2 outcomes other than 426 and a transport failure;
+- the `ClientRequires` check after a re-declaration;
+- the 401 contract of `RequireFeature`;
+- the admin keeper looping on an `UpgradeError`;
+- which sync failures count for D2;
+- a `nix build` `result` symlink that would make `just version` dirty in step 30.
+
+No 🔷 decisions.
+
+Other lenses:
+- Security: none found. Validation runs before the credential, and nothing version-related is visible before auth.
+- Data integrity: none (no schema).
+- Parallelisation: the declared locks hold. Step 14 adds only `admin.go`, which is already in its track.
+- Scope: none found.
+
+### Carried over from Round 1
+| Item | User's answer | Where fixed |
+|------|---------------|-------------|
+| D1 | (a) | Already applied in round 1 (Architect C9; tasks 21, 30). Verified present. |
+| D2 | (a) | Already applied in round 1 (Architect C7, Risk 4; tasks 11, 13, 16, 20). Verified present. |
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Testing / Verification | `fakeRoomBroker` (`internal/shim/room_test.go:338`) answers `/v1/sessions` with no `broker_version`. A new shim takes it for a broker from before this change (names-only), so `room_fetch` is refused locally and `TestRoomFetchShaMismatchDeletesTheFile` and the other fetch tests fail. Step 15 said "update only the wording assertions". | tasks step 15 (the stub answers a version and features and serves the declare route) |
+| B2 | Correctness (Analyst) | C8 marked the view stale whenever `brokerErr` rendered a `MissingFeatureError`, including the gate's own local refusal. The next room call on an old broker would then send `POST /v1/sessions/self/features` before refusing, against "refuse the call without reaching the broker", and step 16's "no room request reaches the stub" would not catch it. | Architect C7 (`Status == 0` = local refusal), C8 (stale only for a broker 404/405); tasks steps 8, 11, 14, 16 |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness | `Ensure` handled only a step-2 426 and a transport failure. A 401, a 5xx/503, a 400 and a code-less 404/405 from the declare route had no defined outcome. A C6 426 from `OpenSession` would have reached the agent as a raw broker message. | Architect C7; tasks step 12 |
+| W2 | Correctness (Analyst) | The `ClientRequires` check ran only in `Ensure`. After a broker downgrade, `RequireFeature`'s re-declaration could learn that a required feature is gone and keep using the session, against "the client must stop using the session". | Architect C7; tasks steps 11, 16 |
+| W3 | Correctness | `keeper.restore` (`admin.go:316`) treats every `Ensure` error except `*AccountError` as retryable. With an `*UpgradeError`, it would open and delete a broker session every ≤ 60 s indefinitely. | Architect C7; tasks steps 14, 16 |
+| W4 | Architecture fit | The 401 contract of `RequireFeature` was unstated. It must return the original error, so `withSessionOpt` (no retry on `session_replaced` for `room_join`) and `roomFail` (not-joined vs not-in-room) keep working. The double `DropAfter401` is a no-op (compare-and-clear). | Architect C7; tasks steps 11, 16 |
+| W5 | Correctness | "After every failed sync" was ambiguous. `loop` has interrupted, 401, discarded-epoch and ctx/gen exits, and none of them is a broker failure. | tasks step 13 |
+| W6 | Verification | Step 30's `nix build` creates an untracked, non-ignored `result` symlink (`.gitignore` has only `/dist` and `*.db`). Since D1, `just version` then reports `.dirty`, so the parity check would fail. | tasks step 30 (`--no-link --print-out-paths`) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Cross-file consistency | C7 returned a `*MissingFeatureError{Feature, BrokerURL, BrokerVersion}`, while C8 defines `client.MissingFeatureError{Broker, Feature, Status}`. | Architect C7 (one type, the client's; the version comes from the view) |
+| N2 | Correctness | No rendering was given for the missing-feature text when the broker version is `""` (old broker). | Architect C8; tasks steps 14, 16 |
+| N3 | Cross-file consistency | The API Contract showed account `features` as always present, while C5 makes both fields active-only and omitempty. | Architect API Contract |
+| N4 | Completeness | "The declare route's tag" was never defined. | Architect C8 (`client.DeclareTag`); tasks step 8 |
+| N5 | Rollback | No revert order was documented for a brownfield change. | Architect new "Rollback" section |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+### Overrides earlier rounds
+- C8's "Rendering also marks the view stale" (from the architect, kept in R1) is narrowed to broker-answered 404/405 (B2).
+
+### Residual risks (couldn't be verified offline)
+- The rest of round 1's residual risks still apply (Nix dirty flag on staged files, the `buildGoModule` check phase scope, the C2 suffix rule, and just/Nix parity only on a tree without untracked files).
+- The mirror and stub tests that drop sync connections now also trigger `NoteSyncFailure`. That only adds declarations on the next room call, but request-count assertions in `mirror_test.go` may shift. Covered by step 16's "any request-count assertions".
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 1 — 2026-12-03
 
 **Summary:** The approach is sound and fits the codebase: authenticated routes, `s.auth`, `Store.DeleteSelf`, the mirror's sync loop, and `Session` owning the token. Checked against the code, six things would have broken during implementation or contradicted the Analyst:
