@@ -3,14 +3,16 @@ package shim
 import (
 	"bufio"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/client"
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -310,6 +312,9 @@ func TestSessionWithATokenButNoNameGetsNoName(t *testing.T) {
 }
 
 func TestUntrustedSocketDirectoryRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	me := newMirrorEnv(t, fastCfg())
 	rt := shortTempDir(t)
 	dir := rt + "/agent-bus"
@@ -398,6 +403,9 @@ func TestStatusErrorWhileBrokerDown(t *testing.T) {
 }
 
 func TestSocketAndIndexPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	e := newWakeEnv(t, WakeOptions{PPID: 4242})
 	for path, want := range map[string]os.FileMode{e.dir: 0o700, e.w.Path(): 0o600, e.w.IndexPath(): 0o600} {
 		fi, err := os.Stat(path)
@@ -466,10 +474,10 @@ func TestWakeOptionsFromEnvHonoursXDGRuntimeDir(t *testing.T) {
 	if want := filepath.Join(rt, "agent-bus") + string(os.PathSeparator); !strings.HasPrefix(w.Path(), want) {
 		t.Fatalf("socket %q is not under %s", w.Path(), want)
 	}
-	// without it, the fallback is os.TempDir()/agent-bus-<uid>
+	// without it, the fallback is os.TempDir()/agent-bus-<uid> (agent-bus on Windows)
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	got := WakeDir(WakeOptionsFromEnv().withDefaults())
-	if want := filepath.Join(os.TempDir(), fmt.Sprintf("agent-bus-%d", os.Getuid())); got != want {
+	if want := filepath.Join(os.TempDir(), platform.TempDirName(os.Getuid())); got != want {
 		t.Fatalf("fallback dir %q, want %q", got, want)
 	}
 }
@@ -560,5 +568,73 @@ func TestUnsubscribedNoNameStillReplyNoName(t *testing.T) {
 	}
 	if st := statusOf(t, e.w.Path()); st.Subscribed {
 		t.Fatalf("status: %+v", st)
+	}
+}
+
+// roomPeer joins room as another account and returns its client and token.
+func (e *wakeEnv) roomPeer(name, room string) (*client.Client, string) {
+	e.t.Helper()
+	c := e.tb.newClient(e.tb.user(name))
+	tok, _, err := c.CreateSession(bg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := c.JoinRoom(bg, tok, protocol.JoinRoomRequest{Room: room}); err != nil {
+		e.t.Fatal(err)
+	}
+	return c, tok
+}
+
+func TestSessionInARoomWithoutANameKeepsTheWaitArmedAndOnlyWakingPostsFireIt(t *testing.T) {
+	e := newWakeEnv(t, WakeOptions{})
+	tok, err := e.sess.Ensure(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.tb.c.JoinRoom(bg, tok, protocol.JoinRoomRequest{Room: "standup", Wake: protocol.WakeNormal}); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually(func(s Snapshot) bool { return s.Room == "standup" })
+	if st := statusOf(t, e.w.Path()); st.Named || !st.InRoom {
+		t.Fatalf("status: %+v", st)
+	}
+	peer, ptok := e.roomPeer("roompeer", "standup")
+	e.eventually(func(s Snapshot) bool { return rowsWithKind(s, protocol.KindRoomJoined) == 1 })
+	e.commitAll()
+
+	c, br := dial(t, e.w.Path(), "WAIT")
+	noReply(t, c, br, 400*time.Millisecond) // no name, but in a room: still armed
+	if !e.w.Armed() {
+		t.Fatal("the wait should be armed")
+	}
+	// A normal-level member is not woken by an info post.
+	if _, err := peer.Post(bg, ptok, protocol.PostRequest{Kind: "info", Text: "fyi"}); err != nil {
+		t.Fatal(err)
+	}
+	e.eventually(func(s Snapshot) bool { return rowsWithKind(s, protocol.KindRoomPost) == 1 })
+	noReply(t, c, br, 500*time.Millisecond)
+	// A request to the room wakes it, and the sender label is account@room.
+	if _, err := peer.Post(bg, ptok, protocol.PostRequest{Kind: "request", Text: "please decide"}); err != nil {
+		t.Fatal(err)
+	}
+	line, err := readLine(c, br, 3*time.Second)
+	if err != nil {
+		t.Fatalf("not woken by the request: %v", err)
+	}
+	var r protocol.WaitReply
+	json.Unmarshal([]byte(line), &r)
+	if r.Status != protocol.WaitPending || r.Count != 1 || len(r.From) != 1 || r.From[0] != "roompeer@standup" {
+		t.Fatalf("reply %+v", r)
+	}
+}
+
+func TestSessionWithNeitherNameNorRoomStillGetsTheNewNoNameReason(t *testing.T) {
+	e := newWakeEnv(t, WakeOptions{})
+	if _, err := e.sess.Ensure(bg); err != nil {
+		t.Fatal(err)
+	}
+	r := waitReply(t, e.w.Path(), 3*time.Second)
+	if r.Status != protocol.WaitNoName || !strings.Contains(r.Reason, "sits in no room") || !strings.Contains(r.Reason, "room_join") {
+		t.Fatalf("reply: %+v", r)
 	}
 }

@@ -1,27 +1,73 @@
 # agent-bus build, test and deploy recipes.
 #
-# CGO_ENABLED=0 is set per build recipe only, never exported: the race
-# detector used by `just test` needs cgo.
+# The recipes run in sh on Linux and macOS and in Windows PowerShell on
+# Windows, so every line must work in both: no `VAR=x cmd`, no `mkdir -p`
+# (`go build -o` creates dist/ itself). Environment variables are set with
+# [env(...)] per recipe and never exported: the race detector used by
+# `just test` needs cgo, so CGO_ENABLED=0 stays on the build recipes.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 broker_host := env("BROKER_HOST", "")
 broker_arch := env("BROKER_ARCH", "arm64")
-version := `git describe --tags --always --dirty 2>/dev/null || echo dev`
+# The build version, from the VERSION file, the HEAD commit and the tree state
+# (C9): vX.Y.Z on a clean release commit, vX.Y.Z+dev.<rev7> on any other clean
+# commit, ".dirty" appended when the tree has changes (untracked files count,
+# since go build compiles them), and dev when there is no git information.
+head_rev := if os() == "windows" { `$r = git rev-parse HEAD 2>$null; if ($?) { $r }` } else { `git rev-parse HEAD 2>/dev/null || true` }
+dirty := if os() == "windows" { `(git status --porcelain 2>$null) -join ''` } else { `git status --porcelain 2>/dev/null || true` }
+base := trim(read("VERSION"))
+rev7 := replace_regex(head_rev, "^(.{7}).*$", "$1")
+dirty_tail := if dirty != "" { ".dirty" } else { "" }
+tail := if base =~ '\+dev$' { "." + rev7 + dirty_tail } else if dirty != "" { "+" + rev7 + ".dirty" } else { "" }
+version := if head_rev == "" { "dev" } else { "v" + base + tail }
 ldflags := "-s -w -X main.version=" + version
+exe := if os() == "windows" { ".exe" } else { "" }
+
+# -race needs cgo, which Go turns off when it finds no C compiler (as on a
+# Windows machine without gcc); the tests then run without it.
+race := if `go env CGO_ENABLED` == "1" { "-race" } else { "" }
 
 test:
-    go test -race -cover ./...
+    {{ if race == "" { "echo 'cgo is off (no C compiler?): running the tests without -race'" } else { "" } }}
+    go test {{race}} -cover ./...
 
+# Print the version a build is stamped with.
+version:
+    @echo {{version}}
+
+# Cut a release: validate, commit VERSION, tag vX.Y.Z, open X.Y.Z+dev. Nothing is pushed.
+release v:
+    go run ./tools/release {{v}}
+
+[env("CGO_ENABLED", "0")]
 build:
-    mkdir -p dist
-    CGO_ENABLED=0 go build -ldflags '{{ldflags}}' -o dist/agent-bus ./cmd/agent-bus
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus{{exe}} ./cmd/agent-bus
 
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "linux")]
+[env("GOARCH", "arm64")]
 linux-arm64:
-    mkdir -p dist
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-arm64 ./cmd/agent-bus
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-arm64 ./cmd/agent-bus
 
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "linux")]
+[env("GOARCH", "arm")]
+[env("GOARM", "7")]
 linux-armv7:
-    mkdir -p dist
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-armv7 ./cmd/agent-bus
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-armv7 ./cmd/agent-bus
+
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "windows")]
+[env("GOARCH", "amd64")]
+windows-amd64:
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-windows-amd64.exe ./cmd/agent-bus
+
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "windows")]
+[env("GOARCH", "arm64")]
+windows-arm64:
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-windows-arm64.exe ./cmd/agent-bus
 
 # Upload to a temporary name next to the installed binary, then rename it over
 # the installed path. Writing over the running binary fails with ETXTBSY on
@@ -35,7 +81,5 @@ deploy: _check-deploy
 
 [private]
 _check-deploy:
-    #!/usr/bin/env bash
-    set -eu
-    [ -n "{{broker_host}}" ] || { echo "set BROKER_HOST=user@host" >&2; exit 1; }
-    case "{{broker_arch}}" in arm64|armv7) ;; *) echo "BROKER_ARCH must be arm64 or armv7" >&2; exit 1;; esac
+    {{ assert(broker_host != "", "set BROKER_HOST=user@host") }}
+    {{ assert(broker_arch =~ "^(arm64|armv7)$", "BROKER_ARCH must be arm64 or armv7") }}

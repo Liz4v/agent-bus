@@ -79,7 +79,7 @@ func (t *Tools) adminList(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs)
 		return e
 	})
 	if err != nil {
-		return t.fail("Could not list accounts: " + brokerErr(err))
+		return t.fail("Could not list accounts: " + t.brokerErr(err))
 	}
 	var sb strings.Builder
 	sb.WriteString(AdminPreamble)
@@ -107,7 +107,7 @@ func (t *Tools) adminApprove(ctx context.Context, _ *mcp.CallToolRequest, in adm
 		return e
 	})
 	if err != nil {
-		return t.fail("Could not approve: " + brokerErr(err))
+		return t.fail("Could not approve: " + t.brokerErr(err))
 	}
 	return t.ok("Approved account " + accountTag(resp.Name) + ". It can open sessions now.")
 }
@@ -118,7 +118,7 @@ func (t *Tools) adminReject(ctx context.Context, _ *mcp.CallToolRequest, in admi
 	}
 	err := t.withSession(ctx, func(tok string) error { return t.sess.Client().Reject(ctx, tok, in.Name) })
 	if err != nil {
-		return t.fail("Could not reject: " + brokerErr(err))
+		return t.fail("Could not reject: " + t.brokerErr(err))
 	}
 	return t.ok("Rejected the request from account " + accountTag(in.Name) + ".")
 }
@@ -129,7 +129,7 @@ func (t *Tools) adminRemove(ctx context.Context, _ *mcp.CallToolRequest, in admi
 	}
 	err := t.withSession(ctx, func(tok string) error { return t.sess.Client().Remove(ctx, tok, in.Name) })
 	if err != nil {
-		return t.fail("Could not remove: " + brokerErr(err))
+		return t.fail("Could not remove: " + t.brokerErr(err))
 	}
 	return t.ok("Removed account " + accountTag(in.Name) + ". Its sessions ended and its peers were told.")
 }
@@ -145,7 +145,7 @@ func (t *Tools) adminSetMax(ctx context.Context, _ *mcp.CallToolRequest, in admi
 		return e
 	})
 	if err != nil {
-		return t.fail("Could not set the limit: " + brokerErr(err))
+		return t.fail("Could not set the limit: " + t.brokerErr(err))
 	}
 	return t.ok(fmt.Sprintf("The limit on active accounts is now %d (%d active).", resp.MaxAccounts, resp.Active))
 }
@@ -161,7 +161,7 @@ func (t *Tools) adminSubscribe(ctx context.Context, _ *mcp.CallToolRequest, in a
 		return e
 	})
 	if err != nil {
-		return t.fail("Could not subscribe: " + brokerErr(err))
+		return t.fail("Could not subscribe: " + t.brokerErr(err))
 	}
 	t.sess.SetWantAdmin(true)
 	t.keeper.ensureStarted()
@@ -178,9 +178,9 @@ func (t *Tools) adminUnsubscribe(ctx context.Context) (*mcp.CallToolResult, tool
 	if tok := t.sess.Token(); tok != "" {
 		if _, err := t.sess.Client().SetAdminSubscription(ctx, tok, false); err != nil {
 			if errors.Is(err, client.ErrUnauthorized) {
-				t.sess.DropAfter401(ctx, tok)
+				t.sess.DropAfter401(ctx, tok, err)
 			} else {
-				return t.fail("The local subscription is off, but the broker could not be told: " + brokerErr(err))
+				return t.fail("The local subscription is off, but the broker could not be told: " + t.brokerErr(err))
 			}
 		}
 	}
@@ -321,6 +321,10 @@ func (k *keeper) restore(ctx context.Context) (fatal bool, reason string) {
 		if errors.As(err, &acc) {
 			return true, acc.Error()
 		}
+		var ue *UpgradeError
+		if errors.As(err, &ue) {
+			return true, ue.Error()
+		}
 		return false, err.Error()
 	}
 	_, err = s.Client().SetAdminSubscription(ctx, tok, true)
@@ -330,7 +334,7 @@ func (k *keeper) restore(ctx context.Context) (fatal bool, reason string) {
 		case errors.As(err, &ae) && ae.Status == 403:
 			return true, "this account is no longer the hostmaster."
 		case errors.Is(err, client.ErrUnauthorized):
-			s.DropAfter401(ctx, tok)
+			s.DropAfter401(ctx, tok, err)
 		}
 		return false, err.Error()
 	}

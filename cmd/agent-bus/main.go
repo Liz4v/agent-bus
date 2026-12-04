@@ -29,11 +29,23 @@ import (
 
 var version = "dev"
 
+// buildVersion is the version this binary reports and states in negotiation.
+// A stamped value that is empty or fails protocol.ValidVersion (only possible
+// with hand-written -ldflags) becomes "dev", so no session open of such a
+// build is refused and no client rejects such a broker's answers.
+func buildVersion() string {
+	if version == "" || !protocol.ValidVersion(version) {
+		return "dev"
+	}
+	return version
+}
+
 const usage = `usage: agent-bus <command> [flags]
 
 commands:
   broker      run the broker (HTTPS):       --listen :7700 --db /var/lib/agent-bus/agent-bus.db
               [--key <broker-key.pem>] [--control <control.sock>]
+              [--attachments <dir>] [--max-attachment <bytes>]
   broker recover      print a fresh claim or recovery code (run on the broker host, as root)
   broker fingerprint  print the broker's key fingerprint (run on the broker host, as root)
               (both take --control <control.sock>)
@@ -48,6 +60,9 @@ commands:
               (shim side: shim --wake-socket <path>; both default to AGENT_BUS_WAKE_SOCKET)
   hook stop   Claude Code Stop hook (reads the hook JSON on stdin)
   version     print the version
+
+AGENT_BUS_LOG=debug|info|warn|error sets the log level of broker, shim and
+hermes-wake (default info; debug adds every successful broker sync).
 `
 
 func main() {
@@ -84,7 +99,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "usage: agent-bus hook stop\n")
 		return 2
 	case "version", "--version":
-		fmt.Fprintln(stdout, "agent-bus", version)
+		fmt.Fprintln(stdout, "agent-bus", buildVersion())
 		return 0
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
@@ -155,7 +170,7 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 		return 1
 	}
 	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir,
-		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }}
+		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
 	switch cmd {
 	case "pin":
 		err = env.Pin(ctx, *brokerURL)
@@ -175,6 +190,23 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 	return 0
 }
 
+// newLogger writes text logs to stderr at the level named by level, the value
+// of AGENT_BUS_LOG: debug, info, warn or error (case-insensitive), info when
+// empty. An unknown value is reported and the level stays info, so a typo
+// never stops the broker or the shim.
+func newLogger(stderr io.Writer, level string) *slog.Logger {
+	var l slog.Level
+	bad := level != "" && l.UnmarshalText([]byte(level)) != nil
+	if bad {
+		l = slog.LevelInfo
+	}
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: l}))
+	if bad {
+		log.Warn("ignoring AGENT_BUS_LOG: use debug, info, warn or error", "value", level)
+	}
+	return log
+}
+
 func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("broker", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -182,11 +214,18 @@ func runBroker(ctx context.Context, args []string, stderr io.Writer) int {
 	db := fs.String("db", defaultDB, "SQLite database path")
 	key := fs.String("key", "", "broker key file (default broker-key.pem next to the database)")
 	control := fs.String("control", "", "host-side control socket (default control.sock next to the database)")
+	attachments := fs.String("attachments", "", "directory for meeting-room attachment files (default attachments next to the database)")
+	maxAttach := fs.Int64("max-attachment", protocol.DefaultMaxAttachmentBytes, "largest attachment accepted, in bytes")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
-	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control, Log: log}); err != nil {
+	if *maxAttach < 1 {
+		fmt.Fprintln(stderr, "agent-bus broker: --max-attachment must be at least 1 byte")
+		return 2
+	}
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
+	if err := broker.Run(ctx, broker.Config{Addr: *listen, DBPath: *db, KeyPath: *key, ControlPath: *control,
+		AttachmentsDir: *attachments, MaxAttachmentBytes: *maxAttach, Log: log, Version: buildVersion()}); err != nil {
 		fmt.Fprintf(stderr, "agent-bus broker: %v\n", err)
 		return 1
 	}
@@ -201,7 +240,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil)) // stdout belongs to MCP
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG")) // stdout belongs to MCP
 
 	// The broker file (pin and credential) is read once, here. If it is missing
 	// or unusable the shim still serves MCP so its tools can explain what a
@@ -216,6 +255,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 		var cfg client.Config
 		cfg, hostmaster, setupErr = shim.CheckSetup(*brokerURL, dir)
 		if setupErr == nil {
+			cfg.Version = buildVersion()
 			if c, err = client.New(cfg); err != nil {
 				setupErr = &shim.SetupError{Msg: "agent-bus cannot use the broker file: " + err.Error()}
 			}
@@ -231,14 +271,16 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	wakeOpt := shim.WakeOptionsFromEnv()
 	wakeOpt.Log = log
 	wakeOpt.Socket = *wakeSocket
-	if w, err := shim.StartWake(mirror, sess, wakeOpt); err != nil {
-		log.Warn("running without a wake socket", "err", err)
+	w, wakeErr := shim.StartWake(mirror, sess, wakeOpt)
+	if wakeErr != nil {
+		log.Warn("running without a wake socket", "err", wakeErr)
 	} else {
 		defer w.Close()
 		wakeInfo = w
 	}
 	tools := shim.NewTools(sess, mirror, wakeInfo, setupErr, hostmaster)
-	srv := tools.NewMCPServer(version)
+	tools.SetWakeError(wakeErr)
+	srv := tools.NewMCPServer(buildVersion())
 	if err := tools.Run(ctx, srv, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		fmt.Fprintf(stderr, "agent-bus shim: %v\n", err)
 		return 1
@@ -279,7 +321,7 @@ func runHermesWake(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-bus hermes-wake: %v\n", err)
 		return 2
 	}
-	log := slog.New(slog.NewTextHandler(stderr, nil))
+	log := newLogger(stderr, os.Getenv("AGENT_BUS_LOG"))
 	err = hermeswake.Run(ctx, hermeswake.Config{
 		Shim:     hermeswake.SocketShim{Path: *socket},
 		Notifier: &hermeswake.Poster{URL: *url, Secret: secret},

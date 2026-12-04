@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/wait"
 )
 
@@ -160,7 +161,7 @@ func LoadSecret(path string) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", fmt.Errorf("secret file %s is not a regular file", path)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return "", fmt.Errorf("secret file %s has mode %o; group and other access is not allowed (chmod 600)", path, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(path)

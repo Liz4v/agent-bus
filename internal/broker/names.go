@@ -112,7 +112,8 @@ func (s *Store) ClaimName(ctx context.Context, session int64, name string) (stri
 }
 
 // ReleaseName frees the session's name (N4, N10). Partners are told, and the
-// session's unread peer rows are discarded; admin rows stay. It returns the
+// session's unread peer rows are discarded; admin rows and room rows stay
+// (releasing a name does not leave the room). It returns the
 // released name, or "" if the session held none (idempotent).
 func (s *Store) ReleaseName(ctx context.Context, session int64) (string, error) {
 	var released, account string
@@ -133,7 +134,7 @@ func (s *Store) ReleaseName(ctx context.Context, session int64) (string, error) 
 		if _, err := tx.ExecContext(tx.ctx, "UPDATE sessions SET name = NULL, name_key = NULL WHERE id = ?", session); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM inbox WHERE session_id = ? AND kind <> ?",
+		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM inbox WHERE session_id = ? AND room_meta IS NULL AND kind <> ?",
 			session, protocol.KindRegistrationPending); err != nil {
 			return err
 		}
@@ -198,7 +199,7 @@ func (s *Store) Send(ctx context.Context, session int64, to, text string) error 
 			return err
 		}
 		from, fromAccount := name, account
-		return tx.enqueue(rcpt, &from, &fromAccount, protocol.KindText, text, n == 1)
+		return tx.enqueue(rcpt, &from, &fromAccount, protocol.KindText, text, n == 1, nil)
 	})
 }
 
@@ -262,7 +263,7 @@ func (tx *Tx) depart(session int64, reason removeReason) error {
 	}
 	for _, o := range others {
 		from, fromAccount := name, account
-		if err := tx.enqueue(o, &from, &fromAccount, kind, "", false); err != nil {
+		if err := tx.enqueue(o, &from, &fromAccount, kind, "", false, nil); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(tx.ctx, "INSERT OR REPLACE INTO departed(session_id, name_key, kind) VALUES(?,?,?)",

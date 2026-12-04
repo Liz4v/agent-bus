@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,7 +179,7 @@ func TestRegisterWritesCredentialAt0600(t *testing.T) {
 	}
 	rel, _ := brokerfile.PathFor(f.url)
 	path := filepath.Join(f.dir, rel)
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", fi, err)
 	}
 	if !strings.Contains(f.out.String(), "waiting for the hostmaster") {
@@ -313,6 +314,9 @@ func TestStatusWithoutSetup(t *testing.T) {
 }
 
 func TestUnwritableConfigDirFailsBeforeAnyRequest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	if os.Getuid() == 0 {
 		t.Skip("root can write anywhere")
 	}
@@ -366,5 +370,61 @@ func TestWrongPinSurfacesGuidance(t *testing.T) {
 	}
 	if f.hits.Load() != 0 {
 		t.Fatal("a request reached the broker through a wrong pin")
+	}
+}
+
+func TestStatusShowsBrokerVersionAndFeaturesForActiveAccounts(t *testing.T) {
+	f := newFixture(t)
+	code := f.claimCode()
+	boss, err := f.store.Register(bg, "boss", code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := f.store.Register(bg, "pend", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := f.env(false, "")
+	e.Version = "v9.9.9"
+	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: f.pin, Account: "boss", Credential: boss.Credential})
+	if err := e.Status(bg, f.url); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`broker:     version "dev"`, "features:   names, rooms", `this host:  agent-bus "v9.9.9"`, "hostmaster: true"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, f.out)
+		}
+	}
+	f.out.Reset()
+	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: f.pin, Account: "pend", Credential: pending.Credential})
+	if err := e.Status(bg, f.url); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"broker:", "features:", "this host:"} {
+		if strings.Contains(f.out.String(), bad) {
+			t.Errorf("a pending account saw %q:\n%s", bad, f.out)
+		}
+	}
+	if !strings.Contains(f.out.String(), "status:     pending") {
+		t.Errorf("account lines changed:\n%s", f.out)
+	}
+}
+
+func TestStatusAgainstABrokerFromBeforeNegotiation(t *testing.T) {
+	f := newFixture(t)
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"name":"old","status":"active","hostmaster":false}`))
+	}))
+	brokerfile.Save(f.dir, brokerfile.File{URL: ts.URL, Fingerprint: pin, Account: "old", Credential: "c"})
+	e := f.env(false, "")
+	e.Version = "v9.9.9"
+	if err := e.Status(bg, ts.URL); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"broker:     unknown (a broker from before capability negotiation)", "features:   names only", `this host:  agent-bus "v9.9.9"`, "status:     active"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, f.out)
+		}
 	}
 }

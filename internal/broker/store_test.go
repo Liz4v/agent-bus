@@ -88,7 +88,7 @@ func enqueueText(t *testing.T, s *Store, session int64, text string) {
 	t.Helper()
 	from := "x"
 	err := s.update(context.Background(), func(tx *Tx) error {
-		return tx.enqueue(session, &from, nil, protocol.KindText, text, false)
+		return tx.enqueue(session, &from, nil, protocol.KindText, text, false, nil)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	defer s.Close()
 	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 3 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 4 {
 		t.Fatalf("user_version = %d, %v", v, err)
 	}
 	var n int
@@ -232,7 +232,7 @@ func TestSyncCommitOrderedVisibility(t *testing.T) {
 			for i := 0; i < 60; i++ {
 				from := "x"
 				if err := s.update(ctx, func(tx *Tx) error {
-					return tx.enqueue(a, &from, nil, protocol.KindText, "x", false)
+					return tx.enqueue(a, &from, nil, protocol.KindText, "x", false, nil)
 				}); err != nil && ctx.Err() == nil {
 					t.Error(err)
 					return
@@ -574,8 +574,8 @@ func TestMigrationV1ToCurrentDropsDataAndSetsVersion(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 3 {
-		t.Fatalf("user_version = %d, want 3", v)
+	if v != 4 {
+		t.Fatalf("user_version = %d, want 4", v)
 	}
 	for _, tbl := range []string{"sessions", "inbox", "partners", "departed", "accounts", "retired", "settings"} {
 		var n int
@@ -745,8 +745,8 @@ func TestMigrationV2ToV3KeepsAccountsAndDropsChannelData(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 3 {
-		t.Fatalf("user_version = %d, want 3", v)
+	if v != 4 {
+		t.Fatalf("user_version = %d, want 4", v)
 	}
 	counts := map[string]int{"accounts": 2, "retired": 1, "settings": 1, "sessions": 0, "inbox": 0, "partners": 0, "departed": 0}
 	for tbl, want := range counts {
@@ -788,8 +788,8 @@ func TestMigrationFreshDatabaseIsV3(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 3 {
-		t.Fatalf("user_version = %d, want 3", v)
+	if v != 4 {
+		t.Fatalf("user_version = %d, want 4", v)
 	}
 	for _, tbl := range []string{"accounts", "retired", "settings", "sessions", "partners", "departed", "inbox"} {
 		if _, err := s.db.Exec("SELECT 1 FROM " + tbl); err != nil {

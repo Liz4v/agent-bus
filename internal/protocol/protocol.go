@@ -40,6 +40,7 @@ const (
 	CodeUnauthorized    = "unauthorized"
 	CodeBadRequest      = "bad_request"
 	CodeInternal        = "internal"
+	CodeUnavailable     = "unavailable" // the broker is shutting down; retry
 )
 
 // Message kinds.
@@ -76,13 +77,34 @@ type ErrorBody struct {
 type ErrorDetail struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Missing lists the features a negotiation refusal found absent.
+	Missing []string `json:"missing,omitempty"`
 }
 
 // POST /v1/sessions
-type CreateSessionRequest struct{}
+type CreateSessionRequest struct {
+	// Version is the client's build version ("" from a client that predates
+	// capability negotiation).
+	Version string `json:"version,omitempty"`
+}
 type CreateSessionResponse struct {
 	SessionToken string `json:"session_token"`
 	Account      string `json:"account"`
+	// BrokerVersion is empty only for a broker that predates negotiation.
+	BrokerVersion string `json:"broker_version,omitempty"`
+	// Features is the broker's feature list, set when the two are not the
+	// same build.
+	Features []string `json:"features,omitempty"`
+}
+
+// POST /v1/sessions/self/features: the second negotiation step.
+type FeaturesRequest struct {
+	Version  string   `json:"version"`
+	Features []string `json:"features"`
+}
+type FeaturesResponse struct {
+	BrokerVersion string   `json:"broker_version"`
+	Features      []string `json:"features"`
 }
 
 // POST /v1/name
@@ -126,6 +148,8 @@ type Message struct {
 	// FirstContact is set on the first text row a session receives from a
 	// given sender session.
 	FirstContact bool `json:"first_contact,omitempty"`
+	// Room carries the room metadata of room rows (nil on plain messages).
+	Room *RoomMeta `json:"room,omitempty"`
 }
 
 type SyncResponse struct {
@@ -136,6 +160,10 @@ type SyncResponse struct {
 	Name string `json:"name"`
 	// AdminSubscribed reports the session's admin notification subscription.
 	AdminSubscribed bool `json:"admin_subscribed,omitempty"`
+	// Room is the room the session sits in, or "" when it sits in none.
+	Room string `json:"room,omitempty"`
+	// BrokerVersion is the broker's build version.
+	BrokerVersion string `json:"broker_version,omitempty"`
 }
 
 // Wake socket protocol (D7). The client sends "WAIT\n" or "STATUS\n" and the
@@ -144,6 +172,14 @@ const (
 	WakeCmdWait   = "WAIT"
 	WakeCmdStatus = "STATUS"
 )
+
+// IsPSSingleQuote reports whether PowerShell treats r as a single quote: the
+// ASCII one and the three typographic ones (U+2018, U+2019, U+201A, U+201B).
+// The shim quotes the PowerShell wake command with it and the Stop hook reads
+// that command back with it, so both must agree.
+func IsPSSingleQuote(r rune) bool {
+	return r == '\'' || r == '‘' || r == '’' || r == '‚' || r == '‛'
+}
 
 // WAIT reply statuses.
 const (
@@ -167,4 +203,5 @@ type StatusReply struct {
 	Error      *string  `json:"error"`
 	Cursor     int64    `json:"cursor"` // read cursor; changes after a read (additive)
 	Subscribed bool     `json:"subscribed"`
+	InRoom     bool     `json:"in_room"`
 }

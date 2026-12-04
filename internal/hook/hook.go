@@ -15,9 +15,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -50,7 +50,7 @@ type Env struct {
 	Stderr io.Writer
 
 	Getpid     func() int
-	ParentOf   func(pid int) (int, error) // reads /proc/<pid>/stat by default
+	ParentOf   func(pid int) (int, error) // /proc on Linux, sysctl on macOS, a process snapshot on Windows
 	RuntimeDir string                     // $XDG_RUNTIME_DIR
 	TempDir    string
 	UID        int
@@ -62,7 +62,7 @@ func DefaultEnv() Env {
 	return Env{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Getpid:     os.Getpid,
-		ParentOf:   procParent,
+		ParentOf:   parentPID,
 		RuntimeDir: os.Getenv("XDG_RUNTIME_DIR"),
 		TempDir:    os.TempDir(),
 		UID:        os.Getuid(),
@@ -88,7 +88,115 @@ func procParent(pid int) (int, error) {
 	return strconv.Atoi(f[1])
 }
 
-var taskSocketRE = regexp.MustCompile(`agent-bus\S*\s+wait\s+--socket[=\s]+['"]?([^'"\s]+)`)
+// taskSocketRE finds where the socket argument of an `agent-bus wait --socket`
+// command starts; taskSocket reads the argument itself.
+var taskSocketRE = regexp.MustCompile(`agent-bus\S*\s+wait\s+--socket(?:=|\s+)`)
+
+// taskSockets returns the candidate socket paths of a background task running
+// `agent-bus wait --socket <path>`. The path is read as one shell word, so a
+// quoted path with spaces (C:\Users\Jane Doe\..., or any path the
+// wake_command tool quoted) comes back whole. The task may have run in a
+// POSIX shell or in PowerShell, which escape a quote inside a single-quoted
+// path differently, so the word is read both ways; the caller keeps the one
+// that is a live socket.
+func taskSockets(cmd string) []string {
+	loc := taskSocketRE.FindStringIndex(cmd)
+	if loc == nil {
+		return nil
+	}
+	var out []string
+	for _, w := range []string{shellWord(cmd[loc[1]:]), psWord(cmd[loc[1]:])} {
+		if w != "" && (len(out) == 0 || out[0] != w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// shellWord reads the shell word at the start of s, up to unquoted whitespace
+// or a shell operator. It joins unquoted text, '...' parts (literal) and
+// "..." parts (where a backslash escapes only $ ` " and \), so the shim's
+// quoting, 'it'\”s', comes back as it's. Outside quotes a backslash escapes
+// only whitespace or a quote and is otherwise kept, so a Windows path typed
+// without quotes keeps its separators.
+func shellWord(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return b.String() + s[i+1:]
+			}
+			b.WriteString(s[i+1 : i+1+j])
+			i += 1 + j
+		case c == '"':
+			for i++; i < len(s) && s[i] != '"'; i++ {
+				if s[i] == '\\' && i+1 < len(s) && strings.IndexByte("$`\"\\", s[i+1]) >= 0 {
+					i++
+				}
+				b.WriteByte(s[i])
+			}
+		case c == '\\' && i+1 < len(s) && strings.IndexByte(" \t'\"", s[i+1]) >= 0:
+			i++
+			b.WriteByte(s[i])
+		case strings.IndexByte(" \t\r\n;&|<>()", c) >= 0:
+			return b.String()
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// psWord reads the PowerShell word at the start of s, up to unquoted
+// whitespace or an operator. In '...' (any of PowerShell's single quotes, see
+// protocol.IsPSSingleQuote) a doubled quote is one literal quote; in "..." a
+// backtick escapes the next character and "" is one literal quote. Outside
+// quotes a backtick escapes the next character, and a backslash is an
+// ordinary character, as in every Windows path.
+func psWord(s string) string {
+	var b strings.Builder
+	rs := []rune(s)
+	for i := 0; i < len(rs); i++ {
+		c := rs[i]
+		switch {
+		case protocol.IsPSSingleQuote(c):
+			for i++; i < len(rs); i++ {
+				if protocol.IsPSSingleQuote(rs[i]) {
+					if i+1 < len(rs) && protocol.IsPSSingleQuote(rs[i+1]) {
+						i++
+					} else {
+						break
+					}
+				}
+				b.WriteRune(rs[i])
+			}
+		case c == '"':
+			for i++; i < len(rs); i++ {
+				if rs[i] == '`' && i+1 < len(rs) {
+					i++
+				} else if rs[i] == '"' {
+					if i+1 < len(rs) && rs[i+1] == '"' {
+						i++
+					} else {
+						break
+					}
+				}
+				b.WriteRune(rs[i])
+			}
+		case c == '`' && i+1 < len(rs):
+			i++
+			b.WriteRune(rs[i])
+		case strings.ContainsRune(" \t\r\n;&|<>()", c):
+			return b.String()
+		default:
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
 
 // Run executes the hook and returns the process exit code, which is always 0.
 func Run(env Env) int {
@@ -132,18 +240,19 @@ func run(env Env) error {
 			st.Count, names(st.From)))
 	case st.Error != nil:
 		return nil // fail open: the broker is unreachable and nothing is unread locally
-	case (st.Named || st.Subscribed) && !st.Armed && !taskRunning:
+	case (st.Named || st.Subscribed || st.InRoom) && !st.Armed && !taskRunning:
 		return emit(env, "agent-bus: wake is not armed; run the command from wake_command in the background so peers can wake this session.")
 	}
 	return nil
 }
 
-// names keeps only well-formed session names (or agent-bus), so nothing a peer
+// names keeps only well-formed sender labels (a name, agent-bus or
+// account@room), so nothing a peer
 // controls beyond the broker's name rules reaches the agent's context.
 func names(from []string) string {
 	var out []string
 	for _, l := range from {
-		if protocol.ValidName(l) || l == protocol.SystemSender {
+		if protocol.ValidSender(l) {
 			out = append(out, l)
 		}
 	}
@@ -178,24 +287,22 @@ func alive(sock string) bool {
 // locate finds this session's wake socket (D8). The bool reports whether a
 // running `wait` task for that socket appears in background_tasks.
 func locate(env Env, in Input) (string, bool) {
-	var taskSockets []string
+	var found []string
 	for _, t := range in.BackgroundTasks {
 		if !t.running() || t.Command == "" {
 			continue
 		}
-		if m := taskSocketRE.FindStringSubmatch(t.Command); m != nil {
-			taskSockets = append(taskSockets, m[1])
-		}
+		found = append(found, taskSockets(t.Command)...)
 	}
 	has := func(sock string) bool {
-		for _, s := range taskSockets {
+		for _, s := range found {
 			if s == sock {
 				return true
 			}
 		}
 		return false
 	}
-	for _, s := range taskSockets {
+	for _, s := range found {
 		if alive(s) {
 			return s, true
 		}
@@ -205,7 +312,7 @@ func locate(env Env, in Input) (string, bool) {
 	if env.RuntimeDir != "" {
 		dirs = append(dirs, filepath.Join(env.RuntimeDir, "agent-bus"))
 	}
-	dirs = append(dirs, filepath.Join(env.TempDir, fmt.Sprintf("agent-bus-%d", env.UID)))
+	dirs = append(dirs, filepath.Join(env.TempDir, platform.TempDirName(env.UID)))
 	var trusted []string
 	for _, d := range dirs {
 		if checkDir(d, env.UID) == nil {
@@ -247,11 +354,10 @@ func checkDir(dir string, uid int) error {
 	if !fi.Mode().IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is not a real directory", dir)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
+	if !platform.OwnedBy(fi, uid) {
 		return fmt.Errorf("%s is not owned by uid %d", dir, uid)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return fmt.Errorf("%s has mode %o", dir, fi.Mode().Perm())
 	}
 	return nil

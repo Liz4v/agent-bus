@@ -17,6 +17,7 @@ import (
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
 	"github.com/Liz4v/agent-bus/internal/client"
 	"github.com/Liz4v/agent-bus/internal/protocol"
+	"github.com/mattn/go-isatty"
 )
 
 // ErrDeclined is returned when the human declines a confirmation.
@@ -34,6 +35,8 @@ type Env struct {
 	Probe func(ctx context.Context, url string) (string, error)
 	// NewClient builds a pinned client (default client.New).
 	NewClient func(client.Config) (*client.Client, error)
+	// Version is this build's version, shown by status.
+	Version string
 
 	br *bufio.Reader
 }
@@ -52,20 +55,24 @@ func DefaultEnv() (*Env, error) {
 }
 
 // IsTTYReader reports whether r is a terminal: an *os.File that is a
-// character device.
+// character device, or on Windows a Cygwin/MSYS pty (Git Bash's mintty),
+// which Go sees as a named pipe.
 func IsTTYReader(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {
 		return false
 	}
-	fi, err := f.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return isTerminal(f)
 }
 
-// StdinIsTTY reports whether os.Stdin is a character device (a terminal).
-func StdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+// StdinIsTTY reports whether os.Stdin is a terminal (see IsTTYReader).
+func StdinIsTTY() bool { return isTerminal(os.Stdin) }
+
+func isTerminal(f *os.File) bool {
+	if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		return true
+	}
+	return isatty.IsCygwinTerminal(f.Fd()) // always false outside Windows
 }
 
 func (e *Env) probe(ctx context.Context, url string) (string, error) {
@@ -306,6 +313,22 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode b
 	return nil
 }
 
+// printBroker prints the broker's version and features (sent to active
+// accounts only) and this host's version. A broker from before capability
+// negotiation sends neither.
+func (e *Env) printBroker(st protocol.AccountResponse) {
+	if st.BrokerVersion == "" {
+		e.printf("  broker:     unknown (a broker from before capability negotiation)\n  features:   names only\n")
+	} else {
+		e.printf("  broker:     version %q\n  features:   %s\n", st.BrokerVersion, strings.Join(append([]string{"names"}, st.Features...), ", "))
+	}
+	v := e.Version
+	if v == "" {
+		v = "dev"
+	}
+	e.printf("  this host:  agent-bus %q\n", v)
+}
+
 // Status shows the account name and state without printing the credential, and
 // refreshes the local hostmaster hint. It needs no terminal, so agents may run it.
 func (e *Env) Status(ctx context.Context, rawURL string) error {
@@ -343,6 +366,9 @@ func (e *Env) Status(ctx context.Context, rawURL string) error {
 		return err
 	}
 	e.printf("Broker %s\n  account:    %s\n  status:     %s\n  hostmaster: %v\n", url, st.Name, st.Status, st.Hostmaster)
+	if st.Status == protocol.AccountActive {
+		e.printBroker(st)
+	}
 	switch st.Status {
 	case protocol.AccountPending:
 		e.printf("The hostmaster has not approved this account yet.\n")

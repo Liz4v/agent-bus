@@ -6,15 +6,29 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
+// shortTempDir is a temporary directory with a short path. t.TempDir() embeds
+// the test name, and under macOS's long $TMPDIR a socket inside it exceeds the
+// Unix socket path limit.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "br")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
 func startControl(t *testing.T, s *Store, log *syncBuffer) *ControlServer {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "control.sock")
+	path := filepath.Join(shortTempDir(t), "control.sock")
 	cs, err := ListenControl(path, s, "SHA256:testprint", slogTo(log))
 	if err != nil {
 		t.Fatal(err)
@@ -81,12 +95,12 @@ func TestControlUnknownCommand(t *testing.T) {
 
 func TestControlSocketModeAndStaleReplacement(t *testing.T) {
 	s, _ := openTestStore(t)
-	path := filepath.Join(t.TempDir(), "control.sock")
+	path := filepath.Join(shortTempDir(t), "control.sock")
 	cs, err := ListenControl(path, s, "fp", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) { // no Unix mode bits on Windows
 		t.Fatalf("mode %v %v", fi.Mode(), err)
 	}
 	// A live socket is not replaced.

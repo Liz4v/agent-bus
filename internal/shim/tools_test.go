@@ -555,7 +555,7 @@ func TestOldBrokerWithoutNamesGetsTheUpgradeText(t *testing.T) {
 	tb := newTestBroker(t)
 	e := newShimWith(t, tb, testClient(t, ts.URL, pin), nil, false)
 	text, isErr := e.call("claim_name", map[string]any{"name": "alice"})
-	if !isErr || !strings.Contains(text, "older than this agent-bus") || !strings.Contains(text, "must be upgraded") || !strings.Contains(text, ts.URL) {
+	if !isErr || !strings.Contains(text, "older than this agent-bus") || !strings.Contains(text, "ask the hostmaster to upgrade agent-bus") || !strings.Contains(text, ts.URL) {
 		t.Fatalf("claim against an old broker: err=%v %s", isErr, text)
 	}
 }
@@ -587,9 +587,13 @@ func (f fakeWake) Armed() bool  { return f.armed }
 func TestWakeCommandHappyPath(t *testing.T) {
 	tb := newTestBroker(t)
 	a := newShim(t, tb)
+	a.tools.windows = false // the same text on every OS; TestWakeCommandOnWindows has the rest
 	a.tools.wake = fakeWake{path: "/run/user/1000/agent-bus/abc.sock", armed: false}
 	a.tools.SetExecutable(func() (string, error) { return "/nix/store/x-agent-bus/bin/agent-bus", nil })
 	text := a.mustOK("wake_command", nil)
+	if strings.Contains(text, "PowerShell") {
+		t.Fatalf("PowerShell form outside Windows: %s", text)
+	}
 	want := "/nix/store/x-agent-bus/bin/agent-bus wait --socket /run/user/1000/agent-bus/abc.sock"
 	if !strings.Contains(text, "\n"+want) || !strings.Contains(text, "run_in_background") || !strings.Contains(text, "Wake not armed") {
 		t.Fatalf("not armed: %s", text)
@@ -611,8 +615,32 @@ func TestWakeCommandHappyPath(t *testing.T) {
 	if text, isErr := a.call("wake_command", nil); !isErr || !strings.Contains(text, "not available") {
 		t.Fatalf("no socket: %v %s", isErr, text)
 	}
+	// the reason the socket could not start reaches the agent
+	a.tools.SetWakeError(errors.New("refusing wake directory: /tmp/x has mode 755"))
+	if text, isErr := a.call("wake_command", nil); !isErr || !strings.Contains(text, "has mode 755") {
+		t.Fatalf("no socket, with a reason: %v %s", isErr, text)
+	}
 	if tb.totalHits() != 0 {
 		t.Fatal("wake_command contacted the broker")
+	}
+}
+
+// On Windows the agent may run the command in Git Bash or in PowerShell, and
+// no one command line works in both.
+func TestWakeCommandOnWindows(t *testing.T) {
+	tb := newTestBroker(t)
+	a := newShim(t, tb)
+	a.tools.windows = true
+	a.tools.wake = fakeWake{path: `C:\Users\Jane O'Brien\AppData\Local\Temp\agent-bus\abc.sock`, armed: true}
+	a.tools.SetExecutable(func() (string, error) { return `C:\Users\Jane O'Brien\bin\agent-bus.exe`, nil })
+	text := a.mustOK("wake_command", nil)
+	posix := `'C:\Users\Jane O'\''Brien\bin\agent-bus.exe' wait --socket 'C:\Users\Jane O'\''Brien\AppData\Local\Temp\agent-bus\abc.sock'`
+	ps := `& 'C:\Users\Jane O''Brien\bin\agent-bus.exe' wait --socket 'C:\Users\Jane O''Brien\AppData\Local\Temp\agent-bus\abc.sock'`
+	if !strings.Contains(text, "\n"+posix+"\n") || !strings.Contains(text, "In PowerShell") || !strings.HasSuffix(text, "\n"+ps) {
+		t.Fatalf("windows: %s", text)
+	}
+	if got := psQuote("a\u2019b'c"); got != "'a\u2019\u2019b''c'" {
+		t.Fatalf("psQuote = %s", got)
 	}
 }
 
@@ -661,7 +689,8 @@ func TestAdminToolsOnlyWithHostmasterHint(t *testing.T) {
 	tb := newTestBroker(t)
 	plain := toolNames(t, newShimWith(t, tb, tb.c, nil, false))
 	host := toolNames(t, newShimWith(t, tb, tb.newClient(tb.bossCred), nil, true))
-	for _, n := range []string{"claim_name", "send", "read", "release_name", "wake_command"} {
+	for _, n := range []string{"claim_name", "send", "read", "release_name", "wake_command",
+		"room_join", "room_post", "room_info", "room_update", "room_fetch", "room_leave"} {
 		if !plain[n] || !host[n] {
 			t.Errorf("tool %s missing (plain %v, host %v)", n, plain[n], host[n])
 		}
@@ -679,7 +708,7 @@ func TestAdminToolsOnlyWithHostmasterHint(t *testing.T) {
 			t.Errorf("admin tool %s missing for the hostmaster", n)
 		}
 	}
-	if len(plain) != 5 || len(host) != 11 {
+	if len(plain) != 11 || len(host) != 17 {
 		t.Errorf("tool counts: plain %d, host %d", len(plain), len(host))
 	}
 }
@@ -696,6 +725,8 @@ func TestEveryToolReturnsTheSetupErrorWhenUnconfigured(t *testing.T) {
 		"send": {"peer": "bob", "text": "hi"}, "read": nil, "wake_command": nil,
 		"admin_list_accounts": nil, "admin_approve": {"name": "x"}, "admin_reject": {"name": "x"},
 		"admin_remove": {"name": "x"}, "admin_set_max_accounts": {"max": 3}, "admin_subscribe": {"subscribed": true},
+		"room_join": {"room": "r"}, "room_post": {"kind": "info", "text": "x"}, "room_info": nil,
+		"room_update": {"wake": "all"}, "room_fetch": {"attachment": 1}, "room_leave": nil,
 	}
 	for name, args := range calls {
 		text, isErr := e.call(name, args)

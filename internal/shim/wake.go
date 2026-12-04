@@ -16,9 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
+	"github.com/Liz4v/agent-bus/internal/platform"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
 
@@ -50,7 +50,7 @@ type Wake struct {
 
 	dir, sock, index string
 	ln               net.Listener
-	sockInfo         os.FileInfo // fixed path only: the inode this shim created
+	lock             *os.File // fixed path only: flock held on <path>.lock for the shim's lifetime
 	armed            atomic.Int32
 
 	mu     sync.Mutex
@@ -69,11 +69,10 @@ func CheckSocketDir(dir string, uid int) error {
 	if !fi.Mode().IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is not a real directory", dir)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
+	if !platform.OwnedBy(fi, uid) {
 		return fmt.Errorf("%s is not owned by uid %d", dir, uid)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if platform.LooseMode(fi) {
 		return fmt.Errorf("%s has mode %o; group and other access is not allowed", dir, fi.Mode().Perm())
 	}
 	return nil
@@ -90,7 +89,7 @@ func WakeDir(opt WakeOptions) string {
 	if opt.RuntimeDir != "" {
 		return filepath.Join(opt.RuntimeDir, "agent-bus")
 	}
-	return filepath.Join(opt.TempDir, fmt.Sprintf("agent-bus-%d", opt.UID))
+	return filepath.Join(opt.TempDir, platform.TempDirName(opt.UID))
 }
 
 func (o WakeOptions) withDefaults() WakeOptions {
@@ -148,7 +147,7 @@ func StartWake(m *Mirror, sess *Session, opt WakeOptions) (*Wake, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", w.sock, err)
 	}
-	if err := os.Chmod(w.sock, 0o600); err != nil {
+	if err := platform.ChmodPrivate(w.sock); err != nil {
 		ln.Close()
 		return nil, err
 	}
@@ -184,33 +183,70 @@ func startFixedWake(w *Wake) (*Wake, error) {
 	if err := CheckSocketDir(w.dir, opt.UID); err != nil {
 		return nil, fmt.Errorf("refusing wake directory: %w", err)
 	}
-	if err := claimFixedPath(path, opt); err != nil {
+	deadline := time.Now().Add(opt.HandoverWait)
+	lock, err := lockFixedPath(path, deadline, opt.HandoverPoll)
+	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("unix", path)
+	if err := claimFixedPath(path, opt, deadline); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
+		lock.Close()
 		return nil, fmt.Errorf("listen on %s: %w", path, err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	// Close removes the path itself, while it still holds the lock. Go's
+	// default unlink-on-close would free the path before that, and a
+	// successor's socket could then get the same inode number.
+	ln.SetUnlinkOnClose(false)
+	if err := platform.ChmodPrivate(path); err != nil {
 		ln.Close()
+		os.Remove(path)
+		lock.Close()
 		return nil, err
 	}
-	fi, err := os.Lstat(path)
-	if err != nil {
-		ln.Close()
-		return nil, err
-	}
-	w.sock, w.ln, w.sockInfo = path, ln, fi
+	w.sock, w.ln, w.lock = path, ln, lock
 	w.wg.Add(1)
 	go w.acceptLoop()
 	return w, nil
 }
 
+// lockFixedPath takes an exclusive flock on <path>.lock, polling until
+// deadline. The lock is held for the shim's whole lifetime and released by
+// the kernel if the shim dies, so only its holder ever removes or binds the
+// socket path: a shim that is shutting down can never delete the socket of
+// the shim that replaced it, and two successors cannot both reclaim a stale
+// socket.
+func lockFixedPath(path string, deadline time.Time, poll time.Duration) (*os.File, error) {
+	f, err := platform.OpenLockFile(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("open wake lock: %w", err)
+	}
+	for {
+		ok, err := platform.TryLock(f)
+		if err != nil {
+			f.Close()
+			return nil, fmt.Errorf("lock %s.lock: %w", path, err)
+		}
+		if ok {
+			return f, nil
+		}
+		if !time.Now().Before(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("%s is served by another shim", path)
+		}
+		time.Sleep(poll)
+	}
+}
+
 // claimFixedPath makes sure nothing live occupies path: a stale socket (dial
 // gives exactly ECONNREFUSED) is removed; a live one is re-checked until the
-// handover window ends; anything else is refused without removing.
-func claimFixedPath(path string, opt WakeOptions) error {
-	deadline := time.Now().Add(opt.HandoverWait)
+// handover window ends; anything else is refused without removing. The caller
+// holds the path's lock, so a live socket here belongs to a shim that does not
+// take the lock (an older agent-bus).
+func claimFixedPath(path string, opt WakeOptions, deadline time.Time) error {
 	for {
 		fi, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -222,7 +258,7 @@ func claimFixedPath(path string, opt WakeOptions) error {
 		if fi.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("%s exists and is not a socket", path)
 		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != opt.UID {
+		if !platform.OwnedBy(fi, opt.UID) {
 			return fmt.Errorf("%s is not owned by uid %d", path, opt.UID)
 		}
 		c, err := net.DialTimeout("unix", path, time.Second)
@@ -233,7 +269,7 @@ func claimFixedPath(path string, opt WakeOptions) error {
 				return fmt.Errorf("%s is served by another shim", path)
 			}
 			time.Sleep(opt.HandoverPoll)
-		case errors.Is(err, syscall.ECONNREFUSED):
+		case platform.IsConnRefused(err):
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -284,13 +320,11 @@ func (w *Wake) Close() {
 	w.mu.Unlock()
 	w.ln.Close()
 	w.wg.Wait()
-	if w.sockInfo != nil {
-		// Fixed path: a successor may already have bound a new socket here.
-		if fi, err := os.Lstat(w.sock); err == nil && os.SameFile(fi, w.sockInfo) {
-			os.Remove(w.sock)
-		}
-	} else {
-		os.Remove(w.sock)
+	os.Remove(w.sock)
+	if w.lock != nil {
+		// Fixed path: release the lock only after removing our socket, so a
+		// successor binds only once the path is free.
+		w.lock.Close()
 	}
 	if w.index == "" {
 		return
@@ -365,7 +399,7 @@ func (w *Wake) subscribed(sum Summary) bool { return sum.AdminSubscribed || w.se
 func (w *Wake) status() protocol.StatusReply {
 	sum := w.m.Summary()
 	r := protocol.StatusReply{Count: sum.Count, From: sum.From, Named: sum.Named, Armed: w.Armed(), Cursor: sum.Cursor,
-		Subscribed: w.subscribed(sum)}
+		Subscribed: w.subscribed(sum), InRoom: sum.InRoom}
 	if r.From == nil {
 		r.From = []string{}
 	}
@@ -410,7 +444,7 @@ func (w *Wake) handleWait(c net.Conn, br *bufio.Reader) {
 			}
 			continue // read during the debounce window: stay quiet
 		}
-		if !sum.Named && !w.subscribed(sum) {
+		if !sum.Named && !sum.InRoom && !w.subscribed(sum) {
 			w.reply(c, protocol.WaitReply{Status: protocol.WaitNoName, Reason: w.noNameReason()})
 			return
 		}
@@ -427,10 +461,10 @@ func (w *Wake) handleWait(c net.Conn, br *bufio.Reader) {
 
 // noNameReason explains why there is nothing to wait for: a pending one-time
 // notice (the session was dropped) wins, otherwise the session simply holds no
-// name (it never claimed one, or released it).
+// name and sits in no room (it never claimed one, or released it).
 func (w *Wake) noNameReason() string {
 	if n := w.sess.PeekNotice(); n != "" {
 		return n
 	}
-	return "this session holds no agent-bus name; call claim_name first"
+	return "this session holds no agent-bus name and sits in no room; call claim_name or room_join first"
 }

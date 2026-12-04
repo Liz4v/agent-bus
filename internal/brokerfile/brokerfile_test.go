@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,12 +55,13 @@ func TestDirPrecedence(t *testing.T) {
 		t.Errorf("Dir = %q, want /a", d)
 	}
 	t.Setenv("AGENT_BUS_CONFIG_DIR", "")
-	if d, _ := Dir(); d != "/b/agent-bus" {
-		t.Errorf("Dir = %q, want /b/agent-bus", d)
+	if d, _ := Dir(); d != filepath.Join("/b", "agent-bus") {
+		t.Errorf("Dir = %q, want %q", d, filepath.Join("/b", "agent-bus"))
 	}
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "/home/u")
-	if d, _ := Dir(); d != "/home/u/.config/agent-bus" {
+	t.Setenv("USERPROFILE", "/home/u") // os.UserHomeDir on Windows
+	if d, _ := Dir(); d != filepath.Join("/home/u", ".config", "agent-bus") {
 		t.Errorf("Dir = %q", d)
 	}
 }
@@ -79,12 +81,14 @@ func TestRoundTripAndModes(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, in)
 	}
 	path := filepath.Join(dir, "brokers", "broker-host_7700.json")
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
-		t.Errorf("file mode %o", fi.Mode().Perm())
-	}
-	for _, d := range []string{dir, filepath.Join(dir, "brokers")} {
-		if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
-			t.Errorf("%s mode %o", d, fi.Mode().Perm())
+	if runtime.GOOS != "windows" { // no Unix mode bits there
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+			t.Errorf("file mode %o", fi.Mode().Perm())
+		}
+		for _, d := range []string{dir, filepath.Join(dir, "brokers")} {
+			if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
+				t.Errorf("%s mode %o", d, fi.Mode().Perm())
+			}
 		}
 	}
 	ents, _ := os.ReadDir(filepath.Join(dir, "brokers"))
@@ -94,6 +98,9 @@ func TestRoundTripAndModes(t *testing.T) {
 }
 
 func TestLoadRefusesPermissiveMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	dir := t.TempDir()
 	if err := Save(dir, File{URL: "broker-host", Fingerprint: "SHA256:x"}); err != nil {
 		t.Fatal(err)
@@ -129,7 +136,7 @@ func TestCheckWritable(t *testing.T) {
 	if len(ents) != 0 {
 		t.Fatalf("temp file left behind: %v", ents)
 	}
-	if os.Getuid() == 0 {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" { // a 0500 directory stays writable for both
 		return
 	}
 	ro := t.TempDir()

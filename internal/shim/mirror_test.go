@@ -734,3 +734,43 @@ func TestDiscardPeerRowsDropsAResponseAlreadyInFlight(t *testing.T) {
 		t.Fatalf("the retry changed `after`: %d", lastAfter)
 	}
 }
+
+func TestDiscardPeerRowsKeepsRoomRowsAndDiscardRoomRowsDropsThem(t *testing.T) {
+	room := &protocol.RoomMeta{Room: "standup", Wake: true}
+	row := func(id int64, kind string, meta *protocol.RoomMeta) protocol.Message {
+		return protocol.Message{ID: id, Kind: kind, Text: "x", Room: meta}
+	}
+	sess := scriptedBroker(t, []protocol.SyncResponse{
+		{Version: 1, Name: "me", Room: "standup", Messages: []protocol.Message{
+			row(1, protocol.KindText, nil), row(2, protocol.KindRoomPost, room),
+			row(3, protocol.KindRoomJoined, &protocol.RoomMeta{Room: "standup"}), row(4, protocol.KindRegistrationPending, nil)}},
+	})
+	m := NewMirror(sess, MirrorConfig{SyncWait: time.Second, BackoffMin: 10 * time.Millisecond})
+	defer m.Stop()
+	if _, err := sess.Ensure(bg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 5*time.Second)
+	defer cancel()
+	if s, err := m.WaitChange(ctx, func(s Snapshot) bool { return len(s.Rows) == 4 }); err != nil || s.Room != "standup" {
+		t.Fatalf("rows: %+v %v", s, err)
+	}
+	if sum := m.Summary(); !sum.InRoom || sum.Count != 3 { // the text, the waking room post and the admin row
+		t.Fatalf("summary: %+v", sum)
+	}
+	m.DiscardPeerRows()
+	ids := func() []int64 {
+		var out []int64
+		for _, r := range m.Snapshot().Rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got := ids(); len(got) != 3 || got[0] != 2 || got[1] != 3 || got[2] != 4 {
+		t.Fatalf("DiscardPeerRows must keep room rows and the admin row: %v", got)
+	}
+	m.DiscardRoomRows()
+	if got := ids(); len(got) != 1 || got[0] != 4 {
+		t.Fatalf("DiscardRoomRows must drop only room rows: %v", got)
+	}
+}

@@ -476,3 +476,156 @@ func TestSessionCloseRunsCloseHookFirst(t *testing.T) {
 		t.Fatalf("order %v token %q", order, s.Token())
 	}
 }
+
+// seatedShim registers a shim session of the account behind cred, joins room
+// and waits until the mirror knows the room.
+func seatedShim(t *testing.T, tb *testBroker, cred, room string) (*Session, *Mirror, string) {
+	t.Helper()
+	sess := NewSession(tb.newClient(cred))
+	m := NewMirror(sess, fastCfg())
+	t.Cleanup(m.Stop)
+	tok, err := sess.Ensure(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Client().JoinRoom(bg, tok, protocol.JoinRoomRequest{Room: room}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(bg, 5*time.Second)
+	defer cancel()
+	if _, err := m.WaitChange(ctx, func(s Snapshot) bool { return s.Room == room }); err != nil {
+		_ = m.Refresh(bg)
+		if m.Snapshot().Room != room {
+			t.Fatalf("mirror never saw room %q: %+v", room, m.Snapshot())
+		}
+	}
+	return sess, m, tok
+}
+
+func TestSessionReplaced401GivesReplacedNoticeNamingTheRoomWithoutAccountCheck(t *testing.T) {
+	tb := newTestBroker(t)
+	cred := tb.user("dana")
+	sess, _, _ := seatedShim(t, tb, cred, "standup")
+	// A newer session of the same account takes the seat.
+	c := tb.newClient(cred)
+	tok2, _, err := c.CreateSession(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := tb.hitCount("GET /v1/account")
+	if _, err := c.JoinRoom(bg, tok2, protocol.JoinRoomRequest{Room: "standup"}); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyDropped(t, sess)
+	n := sess.TakeNotice()
+	if !strings.Contains(n, "took over this session's seat") || !strings.Contains(n, "room standup") || !strings.Contains(n, "Do not call room_join again unless the user asks") {
+		t.Fatalf("notice: %q", n)
+	}
+	if strings.Contains(n, "expired while this host was disconnected") {
+		t.Fatalf("generic notice shown: %q", n)
+	}
+	if got := tb.hitCount("GET /v1/account"); got != before {
+		t.Fatalf("a replaced 401 must not ask for the account: %d account calls", got-before)
+	}
+}
+
+func TestReplacedPendingIsSetByTheDropAndClearedByTakeNotice(t *testing.T) {
+	tb := newTestBroker(t)
+	cred := tb.user("dana")
+	sess, _, tok := seatedShim(t, tb, cred, "standup")
+	if sess.ReplacedPending() {
+		t.Fatal("pending before any drop")
+	}
+	err := &client.APIError{Status: 401, Code: protocol.CodeSessionReplaced}
+	if !sess.DropAfter401(bg, tok, err) {
+		t.Fatal("drop did not happen")
+	}
+	if !sess.ReplacedPending() {
+		t.Fatal("a replaced drop must set replacedPending")
+	}
+	if sess.PeekNotice() == "" || !sess.ReplacedPending() {
+		t.Fatal("peek must not clear it")
+	}
+	sess.TakeNotice()
+	if sess.ReplacedPending() {
+		t.Fatal("TakeNotice must clear replacedPending")
+	}
+}
+
+// The notice and its guard are set together (PR #2 review, finding 3): a
+// TakeNotice racing the drop either takes both or neither.
+func TestReplacedNoticeAndGuardAreSetTogether(t *testing.T) {
+	tb := newTestBroker(t)
+	sess, _, tok := seatedShim(t, tb, tb.user("dana"), "standup")
+	stop := make(chan struct{})
+	taken := make(chan string, 1)
+	go func() {
+		var got string
+		for {
+			select {
+			case <-stop:
+				taken <- got
+				return
+			default:
+				if n := sess.TakeNotice(); n != "" {
+					got = n
+				}
+			}
+		}
+	}()
+	err := &client.APIError{Status: 401, Code: protocol.CodeSessionReplaced}
+	if !sess.DropAfter401(bg, tok, err) {
+		t.Fatal("drop did not happen")
+	}
+	close(stop)
+	delivered := <-taken != ""
+	if delivered && sess.ReplacedPending() {
+		t.Fatal("the notice was delivered but the guard stayed set")
+	}
+	if !delivered && (!sess.ReplacedPending() || sess.PeekNotice() == "") {
+		t.Fatal("the notice was not delivered but the guard or notice is missing")
+	}
+}
+
+func TestPlain401KeepsTodaysBehaviourForASeatedSession(t *testing.T) {
+	tb := newTestBroker(t)
+	sess, _, tok := seatedShim(t, tb, tb.user("erin"), "standup")
+	tb.kill(tok) // a reap or clean exit: the token is simply unknown
+	eventuallyDropped(t, sess)
+	n := sess.TakeNotice()
+	if strings.Contains(n, "took over") {
+		t.Fatalf("a plain 401 must not give the replaced notice: %q", n)
+	}
+	if !strings.Contains(n, "expired while this host was disconnected") || !strings.Contains(n, "Your seat in room standup was released") {
+		t.Fatalf("notice: %q", n)
+	}
+	if sess.ReplacedPending() {
+		t.Fatal("a plain drop is not a replaced drop")
+	}
+}
+
+func TestSeatedSessionWithNoNameAndNoRowsStillGetsTheExpiryNoticeNamingTheRoom(t *testing.T) {
+	tb := newTestBroker(t)
+	sess, m, tok := seatedShim(t, tb, tb.user("fay"), "standup")
+	if snap := m.Snapshot(); snap.Name != "" || len(snap.Rows) != 0 {
+		t.Fatalf("setup: %+v", snap)
+	}
+	sess.Drop(tok)
+	n := sess.TakeNotice()
+	if !strings.Contains(n, "Your seat in room standup was released") || !strings.Contains(n, "room_join again") {
+		t.Fatalf("notice: %q", n)
+	}
+}
+
+func TestAccountRemovedDropOfASeatedSessionNamesTheRoom(t *testing.T) {
+	tb := newTestBroker(t)
+	sess, _, _ := seatedShim(t, tb, tb.user("gus"), "standup")
+	if _, _, err := tb.store.Remove(bg, "gus"); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyDropped(t, sess)
+	n := sess.TakeNotice()
+	if !strings.Contains(n, "removed by the hostmaster") || !strings.Contains(n, "Your seat in room standup was released") {
+		t.Fatalf("notice: %q", n)
+	}
+}

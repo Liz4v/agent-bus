@@ -82,6 +82,9 @@ type AccountResponse struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Hostmaster bool   `json:"hostmaster"`
+	// BrokerVersion and Features are set only for an active account.
+	BrokerVersion string   `json:"broker_version,omitempty"`
+	Features      []string `json:"features,omitempty"`
 }
 
 // AccountInfo is one entry of GET /v1/admin/accounts. Times are Unix seconds.

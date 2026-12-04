@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,9 @@ func TestTwoCertsFromOneKeyShareFingerprint(t *testing.T) {
 }
 
 func TestKeyFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix owner or mode bits; see internal/platform")
+	}
 	path := filepath.Join(t.TempDir(), "k.pem")
 	if _, err := LoadOrCreateKey(path); err != nil {
 		t.Fatal(err)
