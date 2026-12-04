@@ -66,7 +66,8 @@ The build version comes from a checked-in `VERSION` file plus the commit hash, c
     - a transport failure stores the token anyway with `negotiated = false`. The name tools work, since the baseline needs no declaration, and the next feature check retries step 2;
   - after either step, `Missing(features, ClientRequires)` is checked. If something is missing, the shim calls `DeleteSelf` (best effort) and Ensure returns `*UpgradeError{Side: broker}`.
 - `Session.NoteBrokerVersion(v)` is called by the mirror after every successful sync. It sets `stale` when `v` differs from the negotiated version, including a change to or from `""`. It only sets a flag: it never calls `Ensure` or `Drop`.
-- `Session.RequireFeature(ctx, tok, name) error` is the gate. Under the registration mutex, it re-checks that `tok` is still current. If the view is stale or not negotiated, it runs step 2 again, or with an empty version from the last sync, sets names-only without a call. Then it returns nil or `*MissingFeatureError{Feature, BrokerURL, BrokerVersion}`. In step 2, a 401 goes through `DropAfter401` as today. A 426 drops the session with the client-upgrade notice.
+- *(D2, user 2026-12-03)* `Session.NoteSyncFailure()` is called by the mirror after every failed sync (a transport error or a broken long-poll; every broker restart causes one). It sets `stale` and a `mustDeclare` flag. Like `NoteBrokerVersion`, it only sets flags. This is how the shim notices a restart before its next feature-dependent call, as the Analyst requires.
+- `Session.RequireFeature(ctx, tok, name) error` is the gate. Under the registration mutex, it re-checks that `tok` is still current. If the view is stale or not negotiated, it runs step 2 again. *(D2)* A stale view always declares again: the shortcut "an empty version from the last sync gives names-only without a call" applies only when the stale flag came from `NoteBrokerVersion("")` with no sync failure since. A code-less 404/405 from `POST /v1/sessions/self/features` (`MissingFeatureError` with the declare route's tag) means a broker from before this change: the view becomes names-only with version `""`, and no error reaches the agent from the declaration itself. Then it returns nil or `*MissingFeatureError{Feature, BrokerURL, BrokerVersion}`. In step 2, a 401 goes through `DropAfter401` as today. A 426 drops the session with the client-upgrade notice.
 - A dropped session clears the broker view. The next `Ensure` negotiates afresh.
 
 **C8 — "No such route" becomes "missing feature" (`internal/client`).**
@@ -79,7 +80,7 @@ The build version comes from a checked-in `VERSION` file plus the commit hash, c
 
 **C9 — Build version (`VERSION`, `justfile`, `flake.nix`).**
 - The new repo-root file `VERSION` holds one line, either `X.Y.Z` (a release) or `X.Y.Z+dev` (development after X.Y.Z). Its starting content is `0.0.0+dev`.
-- The reported version, computed the same way by both build paths from VERSION, the full HEAD rev cut to 7 hex digits, and a dirty flag (any change to a tracked file):
+- The reported version, computed the same way by both build paths from VERSION, the full HEAD rev cut to 7 hex digits, and a dirty flag (for `just`: any change to a tracked file or any untracked, non-ignored file; for Nix: any change to a tracked file, since a flake never sees untracked files; D1):
 
   | VERSION | clean | dirty |
   |---|---|---|
@@ -87,11 +88,11 @@ The build version comes from a checked-in `VERSION` file plus the commit hash, c
   | `0.1.0+dev` | `v0.1.0+dev.<rev7>` | `v0.1.0+dev.<rev7>.dirty` |
   | no git information | `dev` | `dev` |
 
-- `just`: `trim(read("VERSION"))` (`trim` also strips the `\r` of a CRLF checkout on Windows; `read` needs just ≥ 1.39, and `mise.toml` pins 1.59). The rev comes from `git rev-parse HEAD` (OS-specific backticks as today, with `dev` when git fails) and is cut with `replace_regex`. Dirty is a non-empty `git status --porcelain --untracked-files=no`. The new recipe `just version` prints the string, and `ldflags` uses it.
+- `just`: `trim(read("VERSION"))` (`trim` also strips the `\r` of a CRLF checkout on Windows; `read` needs just ≥ 1.39, and `mise.toml` pins 1.59). The rev comes from `git rev-parse HEAD` (OS-specific backticks as today, with `dev` when git fails) and is cut with `replace_regex`. Dirty is a non-empty `git status --porcelain` (untracked, non-ignored files count, because `go build` compiles an untracked `.go` file; D1). The new recipe `just version` prints the string, and `ldflags` uses it.
 - Nix: a flake sees only files tracked by git, so `VERSION` must be `git add`ed before any `nix` evaluation, or `readFile` fails *(critic R1)*. `lib.trim (builtins.readFile ./VERSION)`, with `self.rev` (clean) or `self.dirtyRev` (dirty, minus the `-dirty` suffix) cut with `builtins.substring 0 7`. It reports `dev` when neither exists. The flake's `version` attribute and `-X main.version` use the same string.
 - A plain `go build` or `go install` keeps `var version = "dev"` in `main.go`.
 - `agent-bus version` prints the same `version` that `client.Config.Version` and `broker.Config.Version` receive (`main.go` passes one variable to all three).
-- Both build paths ignore untracked files (Nix flakes never see them), so untracked files never make a build dirty.
+- *(D1, user 2026-12-03)* `just` counts untracked, non-ignored files as dirty; Nix is unchanged (a flake never sees untracked files, so its build cannot include them). On a truly clean tree both report the same string. The cost is that a dev build in a tree with stray files reports `.dirty`, which only adds a feature exchange. The release tool's check 2 still ignores untracked files (C10).
 
 **C10 — Release tool (`tools/release`, `just release VERSION`).**
 - It is a Go `package main` under `tools/release`, not shipped and not cross-built. The recipe line is `go run ./tools/release {{v}}`, valid in `sh` and PowerShell. It shells out to `git` with `exec.Command` and no shell.
@@ -169,7 +170,7 @@ No schema changes and no migration. The broker keeps no record of a client's ver
 | `internal/client/client.go` | `Config.Version`; `do`/`send` take a feature tag and map a code-less 404/405; `CreateSession` becomes a wrapper over `OpenSession`; the sync and account bound checks |
 | `internal/client/rooms.go` | the room methods pass `FeatureRooms` |
 | `internal/shim/session.go` | `Ensure` negotiates; a drop clears the view |
-| `internal/shim/mirror.go` | calls `sess.NoteBrokerVersion` after each successful sync |
+| `internal/shim/mirror.go` | calls `sess.NoteBrokerVersion` after each successful sync and `sess.NoteSyncFailure` after each failed one (D2) |
 | `internal/shim/tools.go` | `brokerErr` renders `MissingFeatureError` and `UpgradeError`; `brokerTooOld` removed; `CheckSetup` unchanged (main.go sets `Version` on the `client.Config` it returns) |
 | `internal/shim/admin.go` | its `brokerErr` call sites follow the method change (C8) |
 | `internal/shim/room.go` | the `rooms` gate in all six room tools; `roomErr` uses the new rendering |
@@ -205,7 +206,7 @@ No schema changes and no migration. The broker keeps no record of a client's ver
 1. **C6 deviates from the Analyst's literal wording** (refuse a client with no version only when the broker requires features). Today the outcome is the same. *Decided: the user confirmed it.*
 2. **C10's second commit** (`X.Y.Z+dev`) goes beyond "in a commit". Without it, every commit after a release reports the release version, which breaks C2's guarantee. *Decided: the user confirmed it.*
 3. **Hotfix branches from a release tag** keep `VERSION = X.Y.Z` until someone bumps it, so such builds report `vX.Y.Z` and falsely match the release. The fix is documented in README "Releasing", but nothing enforces it (Nix can't see tags, so no build-time check is possible). *Decided: documenting it is enough, and there is no CI check.*
-4. **Stale detection is driven by sync.** *(Critic R1: sent to the user as decision D2.)* A tool call in the first moment after a broker restart, before the next sync, can still hit the old view. C8 covers a downgrade (the route is gone, so the shim reports a missing feature and marks the view stale). An upgrade just shows the feature as missing until the next sync, about 1 s after the reconnect backoff. Acceptable?
+4. **Stale detection.** *Decided (D2, user 2026-12-03, critic R1):* a failed sync also marks the view stale, and the next feature gate always declares again (C7). This closes the window between a broker restart and the next successful sync. The cost is one extra request after a network blip, and only for feature-dependent calls. C8 still covers a downgrade met mid-call.
 5. **Step 2 failing on transport** leaves `negotiated = false` with a live token (C7). The names keep working. The first room call retries the declaration. Check that no path treats a never-declared session as "rooms missing" without retrying.
 6. **426** is used without an `Upgrade` header. Go's client accepts it, and the code (`upgrade_required`) is what callers switch on. The existing removed-channel answers stay `410`.
 7. **`dev` vs `dev`** in tests always mismatches, so every test session makes two calls to open. That is intended (C2), but it changes the request counts some existing broker or shim tests may assert. Check them in step 16.

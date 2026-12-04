@@ -89,7 +89,7 @@
   - the broker view struct;
   - `UpgradeError{Side, ClientVersion, BrokerVersion, Missing}`, with texts for both sides, for example: client "This agent-bus (version "Y") is too old for the broker at URL (version "X"), which requires: …. Tell the user: a person must upgrade agent-bus on this host and restart the session." and broker "The broker at URL (version "X") lacks …, which this agent-bus (version "Y") requires. Tell the user: the hostmaster must upgrade the broker.";
   - `negotiateLocked`;
-  - `NoteBrokerVersion`;
+  - `NoteBrokerVersion`, and `NoteSyncFailure` (D2: sets stale and forces the next gate to declare);
   - `RequireFeature`, which never calls `drop`/`DropWithNotice`/`DropAfter401` while holding `s.reg` (C7 lock rule);
   - the `requireHook` test hook for `ClientRequires`.
 
@@ -104,7 +104,7 @@
   The test broker in `session_test.go` now answers `dev` (step 5), so every shim session opens with two requests. Adjust the request-count assertions here (Risk 7), not in step 16.
 
   Done: `go test -race ./internal/shim` (existing tests green).
-- [ ] Step 13: Modify `internal/shim/mirror.go`: after every successful sync, call `m.sess.NoteBrokerVersion(resp.BrokerVersion)` outside `m.mu` (the session's lock order: never hold `m.mu` while taking `s.mu` if the existing code doesn't). Done: `go test -race ./internal/shim`.
+- [ ] Step 13: Modify `internal/shim/mirror.go`: after every successful sync, call `m.sess.NoteBrokerVersion(resp.BrokerVersion)`, and after every failed sync call `m.sess.NoteSyncFailure()` (D2), both outside `m.mu` (the session's lock order: never hold `m.mu` while taking `s.mu` if the existing code doesn't). Done: `go test -race ./internal/shim`.
 - [ ] Step 14: Modify `internal/shim/tools.go`:
   - `brokerErr` becomes a method on `*Tools` (or takes the `*Session`), and its call sites in `tools.go`, `room.go` and `admin.go` follow (19 call sites today, including `roomErr`'s);
   - it renders `*client.MissingFeatureError` with the session's broker version, and marks the view stale;
@@ -126,6 +126,7 @@
   - a client-required feature missing (hook): `DeleteSelf` called and the broker-side text;
   - a step-2 transport failure: `claim_name` works, and `room_join` retries the declaration;
   - `NoteBrokerVersion` with a new version: the next room call re-declares;
+  - (D2) a sync failure (the stub broker drops the connection), then a room call before any successful sync: exactly one declaration is sent first; against the stub old broker, the declare route's plain 404 gives names-only and the rooms refusal, with no room request;
   - a downgrade (a 404 on a room route mid-session): the missing-feature text, then the view is stale;
   - any request-count assertions not already adjusted in step 12.
 
@@ -143,7 +144,7 @@
     - a broker and two shims, all version `v9.9.9`: no declaration, rooms work;
     - a broker `v9.9.9` and a shim `v9.9.8`: one declaration, rooms work;
     - a broker `v9.9.9` with `RequiredFeatures: ["zz"]` and a shim `v9.9.8` (the versions must differ, or no step 2 runs and nothing is refused): the shim's first tool call returns the client-upgrade text, and the broker log shows the refusal;
-    - restart the broker with a new version while a shim keeps its session: after the next sync, a room call re-declares (the log shows a second `features declared`).
+    - restart the broker with a new version while a shim keeps its session: the next room call re-declares (the log shows a second `features declared`), even when it comes before the next successful sync (D2).
 
   Update `internal/e2e/rooms_test.go` wording assertions if any. Done: `go test -race ./internal/e2e`.
 
@@ -153,7 +154,7 @@
   - `ldflags` uses it;
   - a new `version` recipe prints it.
 
-  Use `trim(read("VERSION"))`. Done: `just version` prints `v0.0.0+dev.<rev7>.dirty` (the tree is dirty mid-implementation; the clean form is checked by the formula's tests in review, or after committing); `just build && dist/agent-bus version` prints `agent-bus ` followed by the same string.
+  Use `trim(read("VERSION"))`. Dirty is a non-empty `git status --porcelain`, untracked non-ignored files included (D1). Done: `just version` prints `v0.0.0+dev.<rev7>.dirty` (the tree is dirty mid-implementation; the clean form is checked by the formula's tests in review, or after committing); `just build && dist/agent-bus version` prints `agent-bus ` followed by the same string.
 - [ ] Step 22: Modify `flake.nix`: the same formula from `./VERSION`, `self.rev`/`self.dirtyRev`, and `dev` otherwise, used for both `version` and `-X main.version`. A flake sees only tracked files, so `git add VERSION` first (staging only, no commit). Done: `nix flake check` evaluates; the parity is checked in step 30.
 - [ ] Step 23: Create `tools/release/main.go` (C10): the checks 1–4, the two commits and the tag, rollback on failure, the push hint printed, no push. Done: `go build ./tools/release && go vet ./tools/release`.
 - [ ] Step 24: Create `tools/release/main_test.go` with throwaway repos and isolated git config (skip when `git` is not on `PATH`), covering:
@@ -179,6 +180,6 @@
   - `GOOS=windows go vet ./...`;
   - `just test`;
   - `just build && dist/agent-bus version` prints `agent-bus ` + `just version`;
-  - on this NixOS host, with `VERSION` and all new files staged (flakes ignore untracked files), `nix build` and `result/bin/agent-bus version` prints `agent-bus ` + `just version` (ask before using `nix` if it needs to be fetched).
+  - on this NixOS host, with `VERSION` and all new files staged and no other untracked, non-ignored file (flakes ignore untracked files, `just` counts them as dirty since D1), `nix build` and `result/bin/agent-bus version` prints `agent-bus ` + `just version` (ask before using `nix` if it needs to be fetched).
 
   Record the results in `status.json`. Done: all green.

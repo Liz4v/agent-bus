@@ -12,7 +12,7 @@
 - The e2e refusal case could never refuse, because a same-version shim skips step 2.
 - Nix cannot read an untracked `VERSION`.
 
-Several smaller gaps were also patched: `FetchAttachment`, `APIError.Missing`, `brokerErr`'s missing session access, `tracker.Forget`, the C6 order relative to auth, and README sections the plan did not name. Two items are 🔷 decisions for the user: untracked files and dirtiness (D1), and the restart window (D2). Data integrity: no schema change, and the refusal reuses `DeleteSelf`. Parallelisation: the declared locks hold, and step 14 now also touches `admin.go` (same track as 15). Scope: none found.
+Several smaller gaps were also patched: `FetchAttachment`, `APIError.Missing`, `brokerErr`'s missing session access, `tracker.Forget`, the C6 order relative to auth, and README sections the plan did not name. Two items were 🔷 decisions for the user: untracked files and dirtiness (D1), and the restart window (D2). Both were answered (a) and applied in this round. Data integrity: no schema change, and the refusal reuses `DeleteSelf`. Parallelisation: the declared locks hold, and step 14 now also touches `admin.go` (same track as 15). Scope: none found.
 
 ### Blockers (applied)
 | ID | Lens | Finding | Where fixed |
@@ -48,8 +48,8 @@ Several smaller gaps were also patched: `FetchAttachment`, `APIError.Missing`, `
 ### Decisions (for the user)
 | ID | Severity | Finding | Options | Recommendation |
 |----|----------|---------|---------|----------------|
-| D1 | 🟡 | C9 ignores untracked files when deciding dirtiness, but `go build` (via `just`) compiles an untracked `.go` file. Two `just` builds of one commit can report the same clean version with different code, which is the false match the Analyst set out to prevent ("uncommitted changes must be marked dirty"). Changing this overturns an approved C9 choice. | (a) `just` counts untracked, non-ignored files as dirty, and Nix is unchanged (it never sees them); (b) keep C9 as is | (a): the only cost is an extra feature exchange for dev builds in a tree with stray files |
-| D2 | 🟡 | Risk 4 is still open ("Acceptable?"). Stale detection runs only on the next successful sync. A feature call between a broker restart and that sync uses the old view, so after an upgrade rooms are refused locally. The Analyst requires noticing the change "before its next tool call that depends on a feature". | (a) any failed sync marks the view stale, and the gate then always re-declares (a code-less 404/405 from the declare route means names-only); (b) accept the window and reword the Analyst to "within one sync" | (a): it meets the Analyst for one extra request after a network blip, and only on room calls |
+| D1 | 🟡 | C9 ignores untracked files when deciding dirtiness, but `go build` (via `just`) compiles an untracked `.go` file. Two `just` builds of one commit can report the same clean version with different code, which is the false match the Analyst set out to prevent ("uncommitted changes must be marked dirty"). Changing this overturns an approved C9 choice. | (a) `just` counts untracked, non-ignored files as dirty, and Nix is unchanged (it never sees them); (b) keep C9 as is | (a): the only cost is an extra feature exchange for dev builds in a tree with stray files. **Answered (a) by the user, 2026-12-03; applied:** Architect C9; tasks steps 21, 30 |
+| D2 | 🟡 | Risk 4 is still open ("Acceptable?"). Stale detection runs only on the next successful sync. A feature call between a broker restart and that sync uses the old view, so after an upgrade rooms are refused locally. The Analyst requires noticing the change "before its next tool call that depends on a feature". | (a) any failed sync marks the view stale, and the gate then always re-declares (a code-less 404/405 from the declare route means names-only); (b) accept the window and reword the Analyst to "within one sync" | (a): it meets the Analyst for one extra request after a network blip, and only on room calls. **Answered (a) by the user, 2026-12-03; applied:** Architect C7 (`NoteSyncFailure`, the gate always declares again, a 404/405 from the declare route means names-only), Risk 4, Files to Modify (`mirror.go`); tasks steps 11, 13, 16, 20 |
 
 ### Overrides earlier rounds
 - none
@@ -58,6 +58,7 @@ Several smaller gaps were also patched: `FetchAttachment`, `APIError.Missing`, `
 - Nix's dirty flag on a staged-but-uncommitted file, compared with `git status --porcelain --untracked-files=no`. Both should report dirty. Confirm in step 30.
 - `buildGoModule`'s check phase is limited to `subPackages`, so the `tools/release` tests (which need git) should not run inside the Nix sandbox. Confirm in step 30.
 - The C2 suffix check relies on every dirty form ending in `dirty`. Re-check if the C9 formula changes.
+- Since D1, `just` and Nix disagree on dirtiness when untracked, non-ignored files exist. Parity in step 30 holds only on a tree without them.
 
 ### Verdict
 Blockers fixed, verify next round
