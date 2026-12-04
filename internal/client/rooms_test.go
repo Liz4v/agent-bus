@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -127,7 +128,10 @@ func TestPostWithAttachmentStreamsPostThenFile(t *testing.T) {
 			if p.FormName() == "post" {
 				postJSON = string(b)
 			} else {
-				fileName, fileType, content = p.FileName(), p.Header.Get("Content-Type"), string(b)
+				// The raw parameter: p.FileName() applies filepath.Base,
+				// which on Windows cuts at the backslash in the name.
+				_, params, _ := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+				fileName, fileType, content = params["filename"], p.Header.Get("Content-Type"), string(b)
 			}
 		}
 		jsonReply(w, 202, protocol.PostResponse{ID: 1, AttachmentID: 2})

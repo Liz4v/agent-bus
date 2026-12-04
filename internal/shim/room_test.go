@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -194,7 +195,7 @@ func TestRoomAttachFetchDefaultAndExplicitDest(t *testing.T) {
 	if b, _ := os.ReadFile(want); string(b) != content {
 		t.Fatal("downloaded bytes differ")
 	}
-	if fi, _ := os.Stat(want); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(want); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 	// A repeat returns the same path without downloading.
@@ -272,7 +273,7 @@ func TestRoomNamedDotDotStaysUnderTheCacheDirectory(t *testing.T) {
 
 func TestSanitizeFileName(t *testing.T) {
 	for in, want := range map[string]string{
-		"notes.txt": "notes.txt", "../../etc/passwd": "passwd", "a b/é.txt": "_.txt", ".hidden": "hidden", "..": "room",
+		"notes.txt": "notes.txt", "../../etc/passwd": "passwd", "a b/é.txt": "_.txt", ".hidden": "hidden", "..": "room", `..\..\x.txt`: "x.txt",
 		".": "room", "": "room", "a:b*c": "a_b_c", strings.Repeat("x", 300): strings.Repeat("x", 100),
 	} {
 		if got := sanitizeFileName(in, "room"); got != want {

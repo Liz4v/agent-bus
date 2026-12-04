@@ -372,7 +372,11 @@ func (t *Tools) roomLeave(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs)
 // every character outside [A-Za-z0-9._-] replaced with '_', leading dots
 // stripped, at most 100 bytes, and fallback when nothing is left.
 func sanitizeFileName(s, fallback string) string {
-	s = filepath.Base(s)
+	// Keep what follows the last '/' or '\' on every OS: filepath.Base would
+	// also cut a Windows volume ("a:b" becomes "b") and only there.
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
+		s = s[i+1:]
+	}
 	var b strings.Builder
 	for _, r := range s {
 		switch {
