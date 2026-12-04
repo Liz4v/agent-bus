@@ -61,8 +61,25 @@ No 🔷 user decisions: all are missing tests or bookkeeping, no spec disagreeme
 
 Fix tests only; change production code only if a test reveals a bug. Do not run `just release` or `nix`.
 
+## Round 2 (HEAD 28eada0, after fix round 1)
+
+Sensors: gofmt empty; go vet and GOOS=windows go vet clean; `go test -race -cover ./...` green (broker 85.2%, client 92.7%, shim 92.1%, tools/release 82.3%, protocol 100%); fresh `-count=1 -race` run of shim, broker, client and tools/release green. The nix results above (at f3f9cda) still hold: the fix commit changed only test files, tasks.md and status.json (production code diff f3f9cda..28eada0 is empty).
+
+| ID | Result |
+|----|--------|
+| E1 | Fixed: `TestRejoinAsUpdateGateLocalRefusal`, `...Replaced`, `...SessionGoneJoinsNormally` |
+| E2 | Fixed: `TestOpenMalformedOversizedAndCredentiallessBodies`. Store-error branches (`server_negotiate.go` ~101-104, 128-131) remain untested: accepted, they need a failing store and are defensive 500s outside this feature's behaviour |
+| E3 | Fixed: `TestMissingFeatureErrorText` |
+| E4 | Fixed: `TestNoteSyncFailureIgnoresAStaleToken`, `TestOpenStep2UnauthorizedStoresNoSession`, `TestGateUnauthorizedOnRoomInfoDropsTheSession`, `TestGateOtherErrorKeepsTheSession`, `TestMissingFeatureTextNamesAnUnknownFeature` |
+| E5 | Fixed: `TestFailureAfterTheTagRemovesTheTagAndRollsBack`, `TestNotARepositoryFailsBeforeWriting` |
+| E6 | Fixed: step 24 ticked, 24 in `completed_steps` |
+
+All seven criteria now PASS. The semantic criteria were already clean in round 1 and no production code changed since.
+
 ## Verdict
 
-- [ ] **PASS**
-- [x] **PARTIAL PASS** — only ⚠️ test gaps, all sent to the coder (fix round 1); not archived, not pushed
+- [x] **PASS** (the store-error gap in E2 is accepted with the reason above)
+- [ ] **PARTIAL PASS**
 - [ ] **FAIL**
+
+Push: not eligible. The Analyst.md baseline HEAD is ce1f0ca, but upstream is now f3f9cda (the user pushed), so the upstream moved since the baseline.
