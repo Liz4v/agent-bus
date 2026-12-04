@@ -68,6 +68,8 @@
   - `(*Client).Version()`;
   - `checkBuild(version, features) error` for response bounds.
 
+  *(critic R4)* The feature-tag parameter of `do`/`send` arrives in step 9. Until then `OpenSession` and `DeclareFeatures` call today's `do`; step 9 adds their tags (`""` and `DeclareTag`).
+
   Done: `go build ./...`.
 - [ ] Step 9: Modify `internal/client/client.go`:
   - `Config.Version`;
@@ -76,7 +78,7 @@
   - `CreateSession` wraps `OpenSession`;
   - `Sync` and `AccountStatus` check bounds through `checkBuild`.
 
-  Then modify `internal/client/rooms.go` so every room method passes `protocol.FeatureRooms`, including `FetchAttachment`, whose own error path (it calls `apiError` outside `send`) maps a code-less 404/405 the same way. Done: `go build ./... && go test -race ./internal/client` (existing tests green; adjust only assertions on `http_404`).
+  Then modify `internal/client/accounts.go` so its `do` calls pass `""` *(critic R4: it calls `do` seven times and would not compile otherwise)*, and `internal/client/rooms.go` so every room method passes `protocol.FeatureRooms`, including `FetchAttachment`, whose own error path (it calls `apiError` outside `send`) maps a code-less 404/405 the same way. Done: `go build ./... && go test -race ./internal/client` (existing tests green; adjust only the `http_404` assertions in `client_test.go` and `rooms_test.go`, and the direct `c.do` call in `client_test.go`'s `TestUnknownRouteAndRemovedRouteCodes`).
 - [ ] Step 10: Create `internal/client/negotiate_test.go`, covering:
   - `OpenSession` against a real broker (`testutil`), same build and mismatched;
   - `DeclareFeatures` 200 and 426 (`APIError.Code == upgrade_required`, `Missing` readable);
@@ -95,6 +97,7 @@
   - when `tok` is no longer current, `RequireFeature` sends nothing and returns an error matching `client.ErrUnauthorized` (critic R3);
   - the two drops in `RequireFeature` (step-2 426, client-required feature missing) use `DropWithNotice` with a notice that says only that the broker session ended and the name and seat were released, never a plain `Drop` (critic R3);
   - versions in every text are rendered with `%q` (critic R3);
+  - on any other re-declaration failure (transport, 5xx, 503, 400) `RequireFeature` returns the error unchanged, keeps the view's flags so the next gate declares again, and drops nothing (critic R4);
   - `RequireFeature`, which never calls `drop`/`DropWithNotice`/`DropAfter401` while holding `s.reg` (C7 lock rule). It returns `*client.MissingFeatureError` with `Status == 0` for a local refusal, returns a step-2 401 error unchanged after `DropAfter401`, and runs the `ClientRequires` check after every re-declaration (C7, critic R2);
   - the `requireHook` test hook for `ClientRequires`.
 
@@ -105,6 +108,7 @@
   - on step-2 success the view's features are the `FeaturesResponse` list, not the open answer's (critic R3);
   - a step-2 transport failure stores it with `negotiated = false`, and so does any other step-2 broker error except a 401 (nothing stored) and a code-less 404/405 (names-only) (C7);
   - a 426 from `OpenSession` (C6) becomes `*UpgradeError{Side: client}`;
+  - the token and the view are stored in one `s.mu` critical section, before `onRegister` (critic R4);
   - `drop` clears the view;
   - `Session.BrokerVersion()` gives the rendering.
 
@@ -127,7 +131,8 @@
 
   Done: `go test -race ./internal/shim`. Update the wording assertions on the "older than this agent-bus" texts (`room_test.go`, `tools_test.go`). Also update the stub `fakeRoomBroker` in `room_test.go` *(critic R2)*. Its `/v1/sessions` answer has no `broker_version`, so the new shim takes it for an old broker and refuses `room_fetch` locally, which breaks every fetch test. Make it answer `"broker_version":"vtest","features":["rooms"]` and serve `POST /v1/sessions/self/features` with the same version and `["rooms"]`. The test client sends version `""`, so step 2 runs.
 - [ ] Step 16: Create `internal/shim/negotiate_test.go`, covering:
-  - a stub TLS "old broker" (open answer without `broker_version`, plain 404 on room routes): name tools work, all six room tools refuse with the rooms text (with the "from before capability negotiation" wording), and no request at all reaches the stub after the open, not even a declaration, also when a room tool is called twice in a row (critic R2); the tool list is unchanged;
+  - a stub TLS "old broker" (open answer without `broker_version`, a valid `/v1/sync` answer without `broker_version`, plain 404 on every other route): name tools work, all six room tools refuse with the rooms text (with the "from before capability negotiation" wording), and no request other than `/v1/sync` reaches the stub after the open, neither a declaration nor a room route, also when a room tool is called twice in a row (critic R2). *(critic R4)* The mirror long-polls `/v1/sync` from the open on, so the stub must answer it: a failing sync would mark the view stale (D2) and make the next room call declare;
+  - the tool list is unchanged;
   - same build: no declaration request;
   - a mismatch: exactly one declaration;
   - a broker-required feature missing: `UpgradeError` client side, no token kept, both through a step-2 426 (client version set, e.g. `v-old`) and through the C6 426 at open (client version `""`) (critic R3);
@@ -137,6 +142,7 @@
   - a step-2 401 inside `RequireFeature` during `room_join` on a replaced session: the result is the not-joined text, with no retry on a fresh session (critic R2);
   - the keeper: `Ensure` returning `*UpgradeError` stops it, and a notice is set (critic R2);
   - a step-2 transport failure: `claim_name` works, and `room_join` retries the declaration;
+  - a re-declaration inside `RequireFeature` that fails on transport (stub closes the connection on the declare route): the room tool returns the unreachable text, no room request is sent, the session is kept, and the next room call declares again (critic R4);
   - `NoteBrokerVersion` with a new version: the next room call re-declares;
   - (D2) a sync failure (the stub broker drops the connection), then a room call before any successful sync: exactly one declaration is sent first; against the stub old broker, the declare route's plain 404 gives names-only and the rooms refusal, with no room request;
   - a downgrade (a 404 on a room route mid-session): the missing-feature text, then the view is stale;
@@ -147,7 +153,7 @@
 ### Layer: CLI
 - [ ] Step 17: Modify `internal/enroll/enroll.go`: `Env.Version`; for an `active` account only, `Status` prints the `broker:`, `features:` and `this host:` lines (C11), with the "unknown … names only" wording when `broker_version` is absent. Done: `go build ./...`.
 - [ ] Step 18: Modify `internal/enroll/enroll_test.go`: a new broker shows the version and `names, rooms`; a stub old broker shows the unknown wording; a `pending` account shows no broker lines; the account lines are unchanged. Done: `go test -race ./internal/enroll`.
-- [ ] Step 19: Modify `cmd/agent-bus/main.go`: pass `version` to `broker.Config.Version`, the shim's `client.Config.Version` (set `cfg.Version = version` on the config `shim.CheckSetup` returns, before `client.New`) and `enroll.Env.Version`. Done: `go build ./... && go test -race ./cmd/...`.
+- [ ] Step 19: Modify `cmd/agent-bus/main.go`: replace a `version` that fails `protocol.ValidVersion` with `dev` before any use, `agent-bus version` included (C9, critic R4); pass `version` to `broker.Config.Version`, the shim's `client.Config.Version` (set `cfg.Version = version` on the config `shim.CheckSetup` returns, before `client.New`) and `enroll.Env.Version`. Done: `go build ./... && go test -race ./cmd/...`.
 
 ### Layer: E2E
 - [ ] Step 20: Extend the harness in `internal/e2e/e2e_test.go`, then create `internal/e2e/negotiate_test.go`.

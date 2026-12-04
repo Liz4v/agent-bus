@@ -2,6 +2,80 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 4 — 2026-12-04
+
+**Summary:** No code outside `specs/` changed since round 3 (last code commit `64cf957`), so the earlier verifications still hold. Re-checked against the code:
+- `Session.drop` takes `s.reg`;
+- `start` reads the token under `m.mu`, so the lock order is `m.mu` then `s.mu`, and the planned `Note*` calls fit it;
+- `Tracker.Forget` blocks the deferred `Touch`;
+- the `sync` handler has one success write;
+- `account` answers every status;
+- `main.go` builds the shim client from `CheckSetup`'s config;
+- both old-broker tests still use the wording that steps 14–15 replace.
+
+This round found no blockers. The four warnings are gaps that would have stopped a coder or left a path undefined:
+- `internal/client/accounts.go` calls `do` seven times and was in no step;
+- step 8's Done could not compile against a `do` signature that only step 9 changes;
+- step 16's old-broker stub assertion ("no request at all after the open") cannot hold while the mirror long-polls `/v1/sync`;
+- `RequireFeature` had no defined outcome for a re-declaration that fails on transport or with a 5xx.
+
+No 🔷 decisions.
+
+Other lenses:
+- Security: none found beyond N3.
+- Data integrity: none (no schema).
+- Scope: none found.
+- Parallelisation: the declared locks hold. W1 adds `accounts.go` to step 9, which is already in the client track.
+
+### Carried over from Round 3
+| Item | User's answer | Where fixed |
+|------|---------------|-------------|
+| — | none (round 3 had no decisions) | — |
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| — | — | none | — |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Verification (files) | `internal/client/accounts.go` calls `c.do` seven times (`Register`, `AccountStatus`, the admin methods). Step 9 changes `do`'s signature but named only `client.go` and `rooms.go`, and Files to Modify left it out. `client_test.go` also calls `c.do` directly. | Architect Files to Modify; tasks step 9 |
+| W2 | Completeness (step order) | Step 8 has `DeclareFeatures` pass `DeclareTag` to `do`, but `do` takes a feature tag only from step 9, so step 8's Done (`go build ./...`) could not pass as written. | tasks step 8 (tags added in step 9) |
+| W3 | Testing | Step 16 required that "no request at all reaches the stub after the open". The mirror starts at `onRegister` and long-polls `/v1/sync`, so that cannot hold. If the stub does not answer `/v1/sync`, each failed sync marks the view stale (D2), and the room call then declares, which would make the test fail for the wrong reason. | tasks step 16 (the stub answers `/v1/sync`; the assertion excludes it) |
+| W4 | Correctness | C7 defined `RequireFeature`'s re-declaration outcomes for 200, 401, 426, a code-less 404/405 and the `ClientRequires` check, but not for a transport failure, a 5xx/503 or a 400. D2 makes re-declaration happen after every failed sync, so this path is common while a broker restarts. | Architect C7 (the error is returned unchanged, the view's flags are kept, nothing is dropped); tasks steps 11, 16 |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Correctness | C3 said `features` is "non-nil even when the list is empty, so a mismatch can be told apart", but `encoding/json`'s `omitempty` drops an empty slice whether or not it is nil. Harmless today (`protocol.Features` has `rooms`), and the client decides by its own `SameBuild`. | Architect C3 (the claim is replaced by "the client never infers same build from the field") |
+| N2 | Correctness | If `Ensure` stores the token before the view, the mirror's first `NoteBrokerVersion` can compare against an empty view and mark it stale, which costs one needless declaration. | Architect C7; tasks step 12 (one critical section, before `onRegister`) |
+| N3 | Security / robustness | A build with a hand-stamped version that fails `ValidVersion` (a space, more than 64 bytes) would get `400` on every session open. As a broker, it would make every client reject its answers. | Architect C9; tasks step 19 (`main.go` falls back to `dev`, printing included) |
+| N4 | Operational | When `OpenSession` rejects an open answer as `bad response` (an over-limit `broker_version`), the broker has already created the session. It lingers until the sweeper reaps it. | Skipped: the broker is trusted and pinned, so this needs a broken broker, and the sweeper already bounds it. |
+| N5 | Security | `just release {{v}}` interpolates the argument into a shell line. | Skipped: only the human types it, and C10 check 1 rejects anything that is not `vX.Y.Z` before any write. |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+### Overrides earlier rounds
+- R2's step 16 wording "no request at all reaches the stub after the open" becomes "no request other than `/v1/sync`" (W3). The intent is unchanged: no declaration and no room route.
+
+### Residual risks (couldn't be verified offline)
+- Rounds 1–3's residual risks still apply:
+  - Nix's dirty flag on staged files;
+  - the `buildGoModule` check-phase scope;
+  - the C2 suffix rule;
+  - just/Nix parity only on a tree without untracked files;
+  - the `tools/release` test isolation on the Windows and macOS CI runners.
+- In a rollback from a new broker to a pre-negotiation build that still serves rooms, a shim seated in a room is treated as names-only, so `room_leave` refuses locally. The seat is released when the session ends. This follows the Analyst rule ("no version means names-only"); the README's "upgrade the broker first" wording (step 28) covers it.
+
+### Verdict
+Approved
+
+---
+
 ## Round 3 — 2026-12-03
 
 **Summary:** Rounds 1 and 2 hold against the code:
