@@ -192,6 +192,14 @@ func TestRoomsEndToEnd(t *testing.T) {
 	if woke, out := fires(t, a, 600*time.Millisecond); woke {
 		t.Fatalf("a wait of a session in a room fired: %s", out)
 	}
+	// The shim disarms only once it reads the cancelled wait's hang-up, which
+	// can trail the client's return on a slow runner.
+	for deadline := time.Now().Add(3 * time.Second); a.wake.Armed(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the shim still counts the cancelled wait as armed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	st := runHookByAncestry(t, a)
 	if !strings.Contains(st, "wake is not armed") {
 		t.Fatalf("hook for a seated, unarmed session: %q", st)
