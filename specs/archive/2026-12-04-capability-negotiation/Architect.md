@@ -5,7 +5,7 @@
 
 ## Input and scope
 
-- **Input.** The approved input is `specs/capability-negotiation/Analyst.md` and `Delta.md`, including the semver round of 2026-12-03. Where this file and `Analyst.md` disagree, `Analyst.md` wins, except at C6 and C10's second commit. The user confirmed both on 2026-12-03.
+- **Input.** The approved input is `specs/archive/2026-12-04-capability-negotiation/Analyst.md` and `Delta.md`, including the semver round of 2026-12-03. Where this file and `Analyst.md` disagree, `Analyst.md` wins, except at C6 and C10's second commit. The user confirmed both on 2026-12-03.
 - **Scope classification: Large.** The change touches the wire protocol, the broker, the client, the shim, `status`, the build (`justfile`, `flake.nix`), a new release tool and the docs. Phase 3 needs at least 2 critic rounds.
 - **Branch:** `meeting-room` (PR #2), per the Analyst.
 
