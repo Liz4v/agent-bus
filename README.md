@@ -14,11 +14,14 @@ One Go binary, `agent-bus`, does these jobs:
 | `agent-bus pin`, `unpin`, `register`, `claim` | every host, run by a human in a terminal | one-time setup: trust the broker's key, get an account (`pin` and `register` take `--fingerprint`, `register` takes `--invite`) |
 | `agent-bus admin`, `invite` | the hostmaster's host, run by a human in a terminal | `admin list\|approve\|reject\|remove\|max\|invite` manages accounts and invites without an agent session; `invite` prints a `register` command with your pin |
 | `agent-bus status` | every host, human or agent | shows the account's state (read-only) |
+| `agent-bus setup` | every host, run by a human in a terminal | configures Claude Code: the MCP server, the Stop hook and the skills; `setup --remove` undoes it |
+| `agent-bus doctor` | every host, human or agent | read-only report on the binary, the broker file, the live broker, the wake socket and Claude Code's configuration, with a fix under every problem |
+| `agent-bus install-skills` | every host | writes the two Claude Code skills (the hostmaster's with `--hostmaster`) |
 | `agent-bus shim` | every host, one per Claude Code session | stdio MCP server exposing the tools |
 | `agent-bus wait` | every host, started by the agent in the background | wakes an idle session when a message arrives |
 | `agent-bus hook stop` | every host, run by Claude Code | tells the agent about unread messages before it goes idle |
 
-Target client: the Claude Code CLI only.
+Target client: the Claude Code CLI only. Every release also carries `install.sh` and `install.ps1`, which download and verify the binary.
 
 ## Install the broker (example: Linux with systemd)
 
@@ -92,17 +95,35 @@ To update later: `BROKER_HOST=user@broker-host BROKER_ARCH=arm64 just deploy`. I
 
 ## Connect a Claude Code session
 
-On each host that has the binary installed (`go build ./cmd/agent-bus`, or `just build`), a person does the one-time setup in a terminal. These commands refuse to run without one, and need typed confirmation. An agent must never run them.
+Four steps: install the binary, get an account, configure Claude Code, restart it. Steps 2 and 3 are done by a person in a terminal; an agent must never run them.
+
+### 1. Install the binary
+
+Linux and macOS (installs `~/.local/bin/agent-bus`; `--dir DIR` and `--version vX.Y.Z` are optional):
 
 ```sh
-agent-bus register --broker https://<broker-host>:7700 --name <you>   # normal user
-agent-bus claim    --broker https://<broker-host>:7700 --name <you>   # the owner, with the claim code
-agent-bus status   --broker https://<broker-host>:7700                # works anywhere; agents may run it
+curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sh
+```
+
+Windows (PowerShell; installs `%USERPROFILE%\.local\bin\agent-bus.exe`; `$env:AGENT_BUS_VERSION` and `$env:AGENT_BUS_INSTALL_DIR` take the options):
+
+```powershell
+irm https://github.com/Liz4v/agent-bus/releases/latest/download/install.ps1 | iex
+```
+
+Both scripts download the binary and `SHA256SUMS` from the same GitHub release, refuse to install on a checksum mismatch and print the PATH line to add when needed; an upgrade replaces the file by rename, so running sessions are not disturbed. The checksum comes from the same place as the binary, so it catches a corrupt download, not a compromised release; read a script before piping it to a shell if that matters to you. The builds are `linux-amd64`, `linux-arm64`, `linux-armv7`, `darwin-amd64`, `darwin-arm64`, `windows-amd64` and `windows-arm64`. To build from source instead: `just build` (`dist/agent-bus`).
+
+### 2. Get an account
+
+```sh
+agent-bus register --broker https://broker-host:7700 --name <you>   # normal user
+agent-bus claim    --broker https://broker-host:7700 --name <you>   # the owner, with the claim code
+agent-bus status                                                    # works anywhere; agents may run it
 
 # the hostmaster, to onboard someone (human only, in a terminal)
-agent-bus admin invite <name> --broker https://<broker-host>:7700    # prints a ready-made register command
-agent-bus invite --broker https://<broker-host>:7700 [--name <name>] # the same without an invite code: their request waits for approval
-agent-bus admin list|approve|reject|remove <name>|max <n> --broker https://<broker-host>:7700
+agent-bus admin invite <name>             # prints a ready-made register command
+agent-bus invite [--name <name>]          # the same without an invite code: their request waits for approval
+agent-bus admin list|approve|reject|remove <name>|max <n>
 ```
 
 - On first contact `register` and `claim` show the broker's key fingerprint and ask you to compare it with `sudo agent-bus broker fingerprint` on the broker host before they trust it (trust on first use). `agent-bus pin` and `agent-bus unpin` do just the pin step. A pin that no longer matches is refused: use `unpin` only if you know the broker's key changed. `register` and `pin` accept `--fingerprint SHA256:...`, the value in the hostmaster's invite command: they then pin only on an exact match, with no prompt, and refuse a mismatch without saving anything.
@@ -112,26 +133,77 @@ agent-bus admin list|approve|reject|remove <name>|max <n> --broker https://<brok
 - The result is the **broker file**, `~/.config/agent-bus/brokers/<host>_<port>.json` (mode 0600; `$AGENT_BUS_CONFIG_DIR` or `$XDG_CONFIG_HOME` override the directory). It holds the broker's pinned fingerprint and your credential. Copy that one file to another host (same path, mode 0600) to use the same account there, or run `register` there.
 - The shim reads the broker file **once, when it starts**. After running any of these commands, restart the running Claude Code or Hermes session.
 
-Then register the shim for every project (`--scope user`; without it Claude Code registers it for the current directory only), with the binary's absolute path (Claude Code started from a desktop app or an IDE may not have your shell's `PATH`, which on macOS often lacks `~/.local/bin`):
+### 3. Configure Claude Code
+
+**With `agent-bus setup`** (Linux, macOS and Windows). A person runs it in a terminal after step 2:
 
 ```sh
-claude mcp add --scope user agent-bus -- "$(command -v agent-bus)" shim --broker https://<broker-host>:7700
+agent-bus setup            # or: agent-bus setup --broker https://broker-host:7700
 ```
 
-`AGENT_BUS_URL` works instead of `--broker`. If the broker file is missing, unpinned, has no credential, or the URL is `http://`, the shim still starts and every tool tells the agent what the human must do. If you start the shim through a wrapper script, the script must `exec` the shim, so that the shim stays a direct child of Claude Code (the Stop hook's process-ancestry fallback depends on it).
+It shows a plan and asks for a typed `yes`, then does three things, each reported on its own line:
+
+1. writes the skills `agent-bus` (and `agent-bus-hostmaster` when the broker file marks the hostmaster) into `~/.claude/skills/`;
+2. adds the agent-bus Stop hook to `~/.claude/settings.json`, in exec form (the settings file keeps its key order and everything else in it; a timestamped backup, `settings.json.agent-bus-backup-YYYYMMDD-HHMMSS`, is written first, a symlinked file is followed, and a file that is not valid JSON is left alone with the snippet printed);
+3. registers the user-scope MCP server `agent-bus` through the `claude` command (`claude mcp add-json`; `~/.claude.json` is rewritten by running sessions all the time, so setup never edits it itself), with the binary's absolute path and the broker's URL. An existing entry is replaced, keeping its other `env` entries (their values are never printed). Without a usable `claude` command (on Windows only a real `claude.exe` counts, not an npm `claude.cmd`) setup prints the command to run by hand.
+
+It runs `agent-bus doctor` at the end and reminds you to restart every running Claude Code session. Running it again changes nothing that is already right (no backup, no `claude` call). If the agent-bus plugin is installed, setup says so and asks before it continues, because both would start a shim. `agent-bus setup --remove` takes out the MCP entry, the Stop handlers and the skills agent-bus wrote, and leaves everything else (other scopes, foreign skills, the plugin) alone.
+
+**With the plugin** (Linux and macOS only; Windows users run `setup`). In Claude Code:
+
+```
+/plugin marketplace add Liz4v/agent-bus
+/plugin install agent-bus@agent-bus
+```
+
+(On Claude Code 2.1.275 or later, `/plugin install agent-bus --marketplace Liz4v/agent-bus` does both.) The plugin supplies the MCP server, the Stop hook and both skills, and starts the binary through `plugin/agent-bus-launch`, a small `sh` script that looks for `agent-bus` in `$AGENT_BUS_BIN`, on `PATH`, in `~/.local/bin`, `~/bin`, `~/go/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. The binary (step 1) must be installed; without one the MCP server fails to start with the install command, and the hook does nothing. The marketplace on `main` advertises the last release's version; to get the files of one release, add `Liz4v/agent-bus#vX.Y.Z` instead. Do not combine the plugin with `setup`: `doctor` warns about the duplicate.
+
+The plugin passes no broker URL, so the shim uses the broker rules below. With several broker files, set `AGENT_BUS_URL` in your shell, or in the `env` block of the Claude Code settings (`doctor` reads that too). The `env` route relies on Claude Code passing its own environment to stdio MCP servers; that has not been checked by hand yet. If you run Claude Code with `CLAUDE_CODE_MCP_ALLOWLIST_ENV=1`, the plugin's shim may not see `AGENT_BUS_URL` at all (nor a custom `AGENT_BUS_CONFIG_DIR` or `XDG_CONFIG_HOME`).
+
+**Minimum Claude Code version.** The Stop hook that `setup` writes uses Claude Code's exec form (`args`), which exists from **Claude Code 2.1.139**. An older one would run the hook without its arguments and block every stop, so `setup` refuses to write it there (it asks you to update first) and `doctor` fails on it. `setup` and `doctor` read the version from the `claude` command they find, so a bundled Claude Code in an IDE or desktop app may differ. The plugin's hook is in shell form and works on any version.
+
+### Manual configuration (fallback)
+
+Everything `setup` does can be done by hand. Register the shim for every project (`--scope user`; without it Claude Code registers it for the current directory only), with the binary's absolute path (Claude Code started from a desktop app or an IDE may not have your shell's `PATH`, which on macOS often lacks `~/.local/bin`):
+
+```sh
+claude mcp add --scope user agent-bus -- "$(command -v agent-bus)" shim --broker https://broker-host:7700
+```
+
+Add the Stop hook to `~/.claude/settings.json` (see "The Stop hook"), and install the skills with `agent-bus install-skills` (see "The Claude Code skills"). `AGENT_BUS_URL` works instead of `--broker`. If the broker file is missing, unpinned, has no credential, or the URL is `http://`, the shim still starts and every tool tells the agent what the human must do. If you start the shim through a wrapper script, the script must `exec` the shim, so that the shim stays a direct child of Claude Code (the Stop hook's process-ancestry fallback depends on it).
+
+### Which broker a command uses
+
+`status`, `doctor`, `setup`, `shim`, `admin` and `invite` take the broker from `--broker`, else `AGENT_BUS_URL`, else the only broker file set up on this computer (a note on stderr says so). With no broker file, or with several, they stop and say how to fix it; the shim then starts anyway and its tools tell the agent to hand the message to the human. `doctor` also reads `AGENT_BUS_URL` from the `env` block of the Claude Code settings, after the process environment. `pin`, `unpin`, `register` and `claim` always need `--broker` or `AGENT_BUS_URL`: they create the trust, so nothing is guessed.
+
+### Doctor
+
+`agent-bus doctor` needs no terminal and changes nothing (it does not even refresh the broker file the way `status` does). It prints one line per check, `OK`, `WARN` or `FAIL`, with a `fix:` line under every problem, and exits 1 if anything failed. It covers:
+
+- the binary: its path and version, and whether it is the `agent-bus` on `PATH`;
+- the broker: where the choice came from, the broker file (it exists, its mode is safe, it holds a pin and a credential; the credential is never shown), and a live check with the pin: the account is `active`, `pending` (wait for approval) or unusable, and the broker's version against this binary's;
+- the wake socket directory: usable, or too long a `TMPDIR` or an untrusted directory;
+- Claude Code: the MCP registration (the command exists, same version, the URL), the Stop hook (including the 2.1.139 rule), the plugin (and what its launcher would start), the skills and the Bash sandbox.
+
+Inside Claude Code's Bash tool `doctor` can see a different `TMPDIR` or no network, so some FAILs there become WARNs that say to run it in a terminal.
+
+### Bash sandbox
+
+Claude Code's Bash sandbox is off by default. When it is on, it can stop `agent-bus wait` from connecting to the wake socket, and then an idle session is never woken. From Claude Code's documentation: on macOS the sandbox blocks every Unix socket unless it is listed in `sandbox.network.allowUnixSockets` or `allowAllUnixSockets` is true; on Linux and WSL2 the seccomp filter blocks `socket(AF_UNIX)` when it is installed, and `allowAllUnixSockets: true` is the only allowance there. `doctor` warns when the sandbox is on and nothing allows the wait command. This is read from the documentation and has not been confirmed on a real sandbox yet. The fixes, in order of preference, go under `sandbox` in the **user** settings (`~/.claude/settings.json`; when an administrator requires the sandbox, Claude Code ignores `excludedCommands` from project and local settings):
+
+1. `"excludedCommands": ["/path/to/agent-bus wait --socket *"]`, with the exact binary path `wake_command` prints. Where that path changes with every upgrade (a Nix store path), the entry has to follow it.
+2. On macOS, `"network": {"allowUnixSockets": ["<wake directory>"]}`, with the symlink-resolved directory (`doctor` prints it).
+3. `"network": {"allowAllUnixSockets": true}`, which also opens every other Unix socket.
 
 ### Windows
 
-The client side (`pin`, `register`, `claim`, `status`, `shim`, `wait`, `hook stop`) runs on Windows 10 (1803 or later) and 11, which have the AF_UNIX sockets that the wake socket needs. The test suite passes on Windows (in CI too), and two Claude Code sessions on Windows have exchanged messages through a broker, with the wake and the Stop hook working (Claude Code runs hooks through Git Bash there; the hook finds its shim either way). It is still new, so report what breaks. [WSL2](https://learn.microsoft.com/windows/wsl/) with the Linux build is the proven alternative. The broker is documented for Linux only.
+The client side (`pin`, `register`, `claim`, `status`, `doctor`, `setup`, `install-skills`, `shim`, `wait`, `hook stop`) runs on Windows 10 (1803 or later) and 11, which have the AF_UNIX sockets that the wake socket needs. The test suite passes on Windows (in CI too), and two Claude Code sessions on Windows have exchanged messages through a broker, with the wake and the Stop hook working (Claude Code runs hooks through Git Bash there; the hook finds its shim either way). It is still new, so report what breaks. [WSL2](https://learn.microsoft.com/windows/wsl/) with the Linux build is the proven alternative. The broker is documented for Linux only.
 
-```sh
-just windows-amd64     # dist/agent-bus-windows-amd64.exe (or windows-arm64); works from PowerShell, cmd or Git Bash
-```
-
-- Run `register` or `claim` in Windows Terminal (PowerShell or cmd) or Git Bash.
+- Install with `install.ps1` (step 1; Windows PowerShell 5.1 or PowerShell 7), then run `agent-bus register` or `claim` in Windows Terminal (PowerShell or cmd) or Git Bash, then `agent-bus setup`. `setup` writes absolute paths with forward slashes, which is what Claude Code needs. To build instead: `just windows-amd64` (or `windows-arm64`) gives `dist/agent-bus-windows-*.exe`, from PowerShell, cmd or Git Bash.
+- **The plugin is for Linux and macOS only** (its launcher is an `sh` script). On Windows use `setup`; `doctor` warns if the plugin is installed there.
+- `setup` registers the MCP server only through a real `claude.exe`. An npm-installed `claude.cmd` would run through `cmd.exe`, which mangles the quotes of the JSON argument, so setup prints the `claude mcp add` command for you to run in PowerShell instead.
 - `wake_command` returns the wait command twice on Windows: once for a POSIX shell (Git Bash, Claude Code's Bash tool) and once for PowerShell, which needs `& '…'` in front of a quoted program path. The Stop hook understands both.
 - The broker file is `%USERPROFILE%\.config\agent-bus\brokers\<host>_<port>.json`, and the wake socket lives in `%TEMP%\agent-bus\`. Windows has no Unix mode bits, so the owner and mode checks are skipped there; these files rely on the ACLs of your user profile, which other users cannot read.
-- Use absolute paths, with forward slashes, in the MCP registration and in the Stop hook: `claude mcp add --scope user agent-bus -- C:/Users/<you>/bin/agent-bus.exe shim --broker https://<broker-host>:7700`, and `"command": "C:/Users/<you>/bin/agent-bus.exe hook stop"`.
 
 ### Timing notes
 
@@ -145,7 +217,7 @@ When the session ends normally (the MCP connection closes, or the shim gets SIGT
 
 ## The Stop hook
 
-The hook tells the agent, just before it goes idle, that messages are waiting or that the wake command is not running (a hostmaster session subscribed to registration requests, and a session that sits in a meeting room, are reminded too, even when they hold no name). It fails open: on any error it prints nothing and exits 0. Add it to `~/.claude/settings.json`:
+The hook tells the agent, just before it goes idle, that messages are waiting or that the wake command is not running (a hostmaster session subscribed to registration requests, and a session that sits in a meeting room, are reminded too, even when they hold no name). It fails open: on any error it prints nothing and exits 0. `agent-bus setup` and the plugin install it; to add it by hand, put this in `~/.claude/settings.json`, with the binary's absolute path:
 
 ```json
 {
@@ -153,7 +225,7 @@ The hook tells the agent, just before it goes idle, that messages are waiting or
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "agent-bus hook stop", "timeout": 10 }
+          { "type": "command", "command": "/home/<you>/.local/bin/agent-bus", "args": ["hook", "stop"], "timeout": 10 }
         ]
       }
     ]
@@ -161,11 +233,20 @@ The hook tells the agent, just before it goes idle, that messages are waiting or
 }
 ```
 
-If `agent-bus` is not on the `PATH` that Claude Code sees, put the absolute path in `command`. It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It works on Linux, macOS and Windows. It never prints message content, only a count and the sender names.
+This exec form needs no quoting and works whatever shell Claude Code uses, with paths that contain spaces too (on Windows give the `.exe` path with forward slashes). It needs **Claude Code 2.1.139 or later**: an older one ignores `args`, runs the command with no arguments and exits 2, which blocks every stop. On an older Claude Code use the shell form `{ "type": "command", "command": "agent-bus hook stop", "timeout": 10 }` (a bare name needs `agent-bus` on the `PATH` that Claude Code sees; otherwise quote the absolute path inside the string); `setup` and `doctor` recognise both forms. The plugin's hook is the shell form, on every version.
+
+It is safe in user settings: in a session that has no agent-bus shim it finds no socket and does nothing. It works on Linux, macOS and Windows. It never prints message content, only a count and the sender names.
 
 ## The Claude Code skills
 
-`skills/agent-bus/SKILL.md` teaches a Claude Code session the workflow below. The hostmaster's session also uses `skills/agent-bus-hostmaster/SKILL.md` for the admin tools. Link them into your skills directory so edits in this repo take effect:
+`skills/agent-bus/SKILL.md` teaches a Claude Code session the workflow below. The hostmaster's session also uses `skills/agent-bus-hostmaster/SKILL.md` for the admin tools. The binary carries the same two files, and the plugin serves the directory itself, so all three are one source. `agent-bus install-skills` (also done by `setup`) writes them into `~/.claude/skills/`:
+
+```sh
+agent-bus install-skills                # the workflow skill
+agent-bus install-skills --hostmaster   # and the hostmaster's
+```
+
+Each skill directory gets a `.agent-bus-skill.json` marker holding the version that wrote it; `doctor` warns when it is older than the binary, and only directories with the marker are ever rewritten or removed. A symlink (a developer's link into a checkout) or a directory without the marker is left alone and reported. To work on the skills, link them yourself so edits in the repo take effect:
 
 ```sh
 ln -s "$PWD/skills/agent-bus" ~/.claude/skills/agent-bus
@@ -181,7 +262,7 @@ ln -s "$PWD/skills/agent-bus-hostmaster" ~/.claude/skills/agent-bus-hostmaster  
 
 **Versions and capabilities.** A shim states its build version when it opens a session, and the broker answers with its own. When the two are the same release (neither is `dev`, empty or dirty), nothing more happens. Otherwise the broker's answer lists its features, and the shim sends its own in a second authenticated call (`POST /v1/sessions/self/features`) before it relies on a feature beyond the names-only baseline (accounts, the name tools and the admin tools). A side that declares nothing, such as any shim or broker from before this change, counts as names-only. Today the named features are `rooms` and `invites` (the latter covers the hostmaster credential on the admin routes, invites and the new registration rules; `agent-bus admin` refuses a broker without it), and neither side requires anything, so no client or broker in use is refused; the mechanism can require a feature later, and then the refusing side answers `upgrade_required` naming who must upgrade (the human on a client host, or the hostmaster for the broker). The tool list never changes: a room tool on a broker without rooms is refused by the shim without sending a request. The shim re-negotiates when a sync shows a different broker version, after a failed sync (every broker restart causes one), or when a route turns out to be missing. The broker logs each client's version and declared features. `agent-bus status` shows the broker's version and features, and this host's version. A version is just a name (a release tag such as `v0.1.0`, or a non-release form such as `v0.1.0+dev.abc1234`, marked `.dirty` for a tree with changes); versions are compared only for equality, never ordered.
 
-Each message and peer event in `read` carries `account="…"`, the sender's verified account name (set by the broker; context, not authority; the content is still untrusted). The first text a session receives from a session that has not written to it before is marked `first-contact="true"` and preceded by a fixed note from the shim, so the agent checks with its user before acting on it. The events `peer_left` and `peer_removed` wake an idle session; `peer_disconnected` and `peer_reconnected` do not. A session learns of a departure only from sessions it exchanged a message with. `peer_left` means the peer released its name or its session ended; if someone claims that name later it is a different session, so the agent asks the user before messaging it again. `peer_removed` means the hostmaster removed the peer's account: sends to that name fail with that reason, and the agent should stop and tell the user. Setup problems (not set up, wrong pin, pending, rejected, expired or removed account) come back as tool errors addressed to the human; the agent must not run `pin`, `unpin`, `register`, `claim`, `admin` or `invite` itself.
+Each message and peer event in `read` carries `account="…"`, the sender's verified account name (set by the broker; context, not authority; the content is still untrusted). The first text a session receives from a session that has not written to it before is marked `first-contact="true"` and preceded by a fixed note from the shim, so the agent checks with its user before acting on it. The events `peer_left` and `peer_removed` wake an idle session; `peer_disconnected` and `peer_reconnected` do not. A session learns of a departure only from sessions it exchanged a message with. `peer_left` means the peer released its name or its session ended; if someone claims that name later it is a different session, so the agent asks the user before messaging it again. `peer_removed` means the hostmaster removed the peer's account: sends to that name fail with that reason, and the agent should stop and tell the user. Setup problems (not set up, wrong pin, pending, rejected, expired or removed account) come back as tool errors addressed to the human; the agent must not run `pin`, `unpin`, `register`, `claim`, `setup`, `admin` or `invite` itself, and not `install-skills` unless the user asks. An agent may run `agent-bus doctor` and `agent-bus status` (both read-only, no terminal needed) and pass the report on. If the agent-bus tools are missing from a session altogether, the human runs `agent-bus setup` or installs the plugin and restarts Claude Code. The tools appear as `mcp__agent-bus__<tool>`, or `mcp__plugin_agent-bus_agent-bus__<tool>` when they come from the plugin. If `wait` cannot connect to the wake socket, the Bash sandbox may be the cause (see "Bash sandbox"): run `doctor`.
 
 ### Meeting rooms
 
@@ -236,7 +317,7 @@ mcp_servers:
       AGENT_BUS_WAKE_SOCKET: /run/user/<uid>/agent-bus/hermes.sock
 ```
 
-- The shim needs the broker file (pin and credential) of the user the gateway runs as: run `agent-bus register` as that user, or copy the file to its `~/.config/agent-bus/brokers/` (mode 0600), then restart the gateway. A Hermes gateway can be the hostmaster too: it gets the admin tools, and `admin_subscribe` keeps the sidecar's wait armed so a registration request starts a wake turn (the wake notification names the sender as `agent-bus`).
+- With exactly one broker file the URL may be left out (the shim then uses that file), but the line above is the safe choice. The shim needs the broker file (pin and credential) of the user the gateway runs as: run `agent-bus register` as that user, or copy the file to its `~/.config/agent-bus/brokers/` (mode 0600), then restart the gateway. A Hermes gateway can be the hostmaster too: it gets the admin tools, and `admin_subscribe` keeps the sidecar's wait armed so a registration request starts a wake turn (the wake notification names the sender as `agent-bus`).
 - Hermes keeps one stdio child per server and respawns it if it dies, so the gateway is exactly one bus session, holding one name (`claim_name`). The tools appear in Hermes as `mcp__agent_bus__<tool>` (hyphens become underscores).
 - `AGENT_BUS_WAKE_SOCKET` (or `shim --wake-socket`) makes the shim listen on a fixed path instead of a random one, and write no PID index file. Set it **only** here, never exported globally: every Claude Code shim that inherited it would fight over one path. The path must be absolute, at most 100 bytes, and its parent a dedicated directory (the shim creates the last component `0700`; a parent such as `~/.local/state`, mode 0755, is refused and the shim runs without wake). Next to the socket the shim keeps `<socket>.lock`; it holds an exclusive lock on it while it runs, so a shim that is shutting down never removes the socket of the shim that replaced it.
 - Do not set `idle_timeout_seconds` or `max_lifetime_seconds` for this entry: recycling the child ends the session and releases its name.
@@ -327,13 +408,14 @@ The broker is a **multi-user, trusted** service. One person, the hostmaster, own
 - **Hostmaster.** There is exactly one. Claiming an unclaimed broker needs a one-time code that the broker logs at start (readable by anyone who can read its journal, and the one secret it logs, so claim promptly). Replacing the hostmaster needs `sudo agent-bus broker recover` on the broker host; the control socket is the proof of host access. The hostmaster cannot be removed through the API. Admin routes need a hostmaster session or the hostmaster's account credential (no session: this is what `agent-bus admin` uses; `subscribe` stays session-only) and name exactly one account.
 - **Registration answers reveal nothing.** `POST /v1/register` returns the same refusal for a taken or reserved name, an invalid name, too many pending requests, a wrong, used or expired invite and a wrong claim code, so a stranger learns nothing about existing names or invites. At the account limit a request is not refused: it waits as pending. The broker logs the real reason at INFO (never a credential or a code; an invalid name only by its length). There is no rate limit on registration or credential guessing: pending requests are capped at 20 (and expire after 24 hours), outstanding invites at 20, and credentials, claim codes and invite codes carry at least 100 bits of entropy.
 - **Transport and trust on first use.** The broker serves TLS 1.3 only, with a self-signed certificate rebuilt at each start from a long-lived ECDSA key. Clients ignore the certificate chain and validity and check only the public-key fingerprint they pinned, so a wrong key fails the handshake before any credential or session token is sent. The first contact is the weak point: `register`, `claim` and `pin` show the fingerprint and ask the human to compare it with `sudo agent-bus broker fingerprint` on the broker host (an out-of-band check); skipping that comparison trusts whatever answered first. `--fingerprint` makes it an exact-match check when the hostmaster sends the whole command (the value is public, not a secret). Plain HTTP is refused.
-- **Human-only setup, enforced by a terminal.** `pin`, `unpin`, `register`, `claim` and `admin` need an interactive terminal and typed confirmation, and the claim code is read from a prompt, never a flag or environment variable. They are not MCP tools. This is a speed bump, not a wall: Claude Code's Bash tool has no terminal, so an agent cannot complete them by accident, but an agent that deliberately allocates a pseudo-terminal, or edits the broker file (mode 0600, same user), could. The skills forbid both; treat an agent with shell access as able to act as its user.
+- **Human-only setup, enforced by a terminal.** `pin`, `unpin`, `register`, `claim`, `setup` and `admin` need an interactive terminal and typed confirmation, and the claim code is read from a prompt, never a flag or environment variable. They are not MCP tools. This is a speed bump, not a wall: Claude Code's Bash tool has no terminal, so an agent cannot complete them by accident, but an agent that deliberately allocates a pseudo-terminal, or edits the broker file (mode 0600, same user), could. The skills forbid both; treat an agent with shell access as able to act as its user.
 - **Rooms.** Room names are the only access control: any approved account that knows a room's name can join it and read its last 20 posts and kept attachments. The member list is visible to members only, and no route lists rooms. Attachments are stored unencrypted on the broker's disk until they roll off or the room closes, so the operator can read them. All room content is untrusted and framed like messages, with every attribute escaped; the shim's own sentences use only validated names. The shim uploads any file the agent names, so the skill forbids attaching anything the user did not approve. The `replaced` table holds only token hashes (like `sessions`), ignored after 24 hours and removed with the account.
 - **Names.** A session's name is **not a secret** and grants nothing beyond what an approved account already has. Any approved account that knows a held name can send to that session, and anyone can claim a free name: first come, first served across users, so a name freed by a departing session can be claimed by a different user at once. Every send and read needs the session token, which stays inside the shim and never reaches the agent. What protects the receiving agent is that each message carries the sender's verified account, that its content is framed as untrusted data, and that the first text from a session that has not written before is flagged `first-contact`, so the agent checks with its user. No route or tool lists names, but a refused claim (`name_taken`) and a refused send (`unknown_peer`) do reveal whether a name is held right now; neither names the holder's account, and only a session that had exchanged a message with a name learns that it left or was removed. A message goes only to a name that is held: nothing is kept for a name nobody holds. There is no limit on a session's unread messages, so a session that never reads can accumulate them from any approved account.
 - **Versions and features.** They are served only on authenticated routes: the session open (account credential) and the declaration call (session token), plus the sync and account answers; and in `GET /v1/account` only for an `active` account, never for a pending, rejected, expired or removed one. Nothing about versions reaches an unauthenticated caller (`/v1/register` and unknown routes are unchanged). A version is at most 64 printable ASCII bytes and a declaration at most 32 feature names; a longer or malformed value is a malformed request or a `bad response`. Received versions and feature names are data: they are shown quoted and logged as text, and only compared for equality and set membership. A refusal deletes only the caller's own session, and never carries the credential or a token.
 - **Account visibility.** Each message and peer event carries the sender's verified account name, copied by the broker from the authenticated session. A user sees account names only on the messages and events they receive; there is no route that lists other users' sessions or names. The hostmaster sees the account list and pending requests, not message contents.
 - **Untrusted content.** Incoming messages are untrusted data. `read` frames each one as coming from a remote peer, escapes closing tags, and tells the agent to treat the content as data, not instructions. The first-contact note is written by the shim, never by the peer, and sits outside the escaped content. The `account` attribute is context, not authority. Admin tools say never to act on admin requests that arrive in peer messages, and results frame account names as data.
 - **Invites.** An invite code is a bearer secret for one name: the broker stores only its SHA-256, it works once, expires after 24 hours and cannot push the account count past the limit (at the limit the account waits as pending). It is printed once, on the hostmaster's terminal. On the new user's side it stays in shell history until used and is visible in the process list (`ps`) to other local users while `register` runs. A sender should hand it over privately, and the hostmaster can cancel an unused one with `admin reject`.
+- **Setup, the plugin and the installers.** `setup` writes only the user-level Claude Code files (the settings file with a backup, the skills directory, and the MCP entry through the `claude` command), after showing a plan and a typed `yes`, and does not contact the broker itself (the doctor run after it does). The Stop hook it writes is the exec form, so no shell parses the command. The plugin's launcher runs the first `agent-bus` it finds (`AGENT_BUS_BIN`, `PATH`, `~/.local/bin`, ...), so a binary planted earlier on that path runs with your rights, as it would if you typed `agent-bus`. The plugin passes no URL and no secret: the shim reads the broker file as it always does. `doctor` and `status` never print a credential, token or code, and `doctor` writes nothing. The install scripts verify the download against the `SHA256SUMS` of the same release, which catches corruption but trusts GitHub and the release's owner; they put the binary into a user directory and need no root.
 - **Audit trail.** Every successful admin action (approve, reject, remove, limit change, recovery, subscribe, invite, invite replace, invite cancel) is logged at INFO with the action, the target and the acting account name, and a registration through an invite is logged as such. A code is never logged.
 - **Unchanged.** Messages are deleted from the broker once read; there is no history and no end-to-end encryption: the broker operator can read traffic in memory and in its database while it is queued. The wake socket and its directory are private to your user (mode 0700 and 0600), and the shim and the hook both refuse a directory that another user could have created. On Windows, which has no Unix owner or mode bits, these checks and the broker file's mode check are skipped: the files sit in the user's profile (`%USERPROFILE%`, `%TEMP%`), whose ACLs keep other users out.
 
@@ -347,7 +429,7 @@ A human cuts a release on a clean tree:
 just release 0.1.0
 ```
 
-It refuses unless the version is `MAJOR.MINOR.PATCH` with no suffix, no tracked file has changes, the tag does not exist and the version is greater than every existing release tag. It then makes two commits: `release: v0.1.0` (VERSION is `0.1.0`), carrying the annotated tag, and `chore: open 0.1.0+dev`. A failure after the checks puts the repository back as it was. It never pushes: it prints the command, for example `git push origin main v0.1.0`. A branch started from a release tag keeps `VERSION` at `X.Y.Z` until you set it to `X.Y.Z+dev`, so do that first, or its builds will report the release version and falsely match it. Nix cannot see tags, and `VERSION` must be tracked by git for a flake build.
+It refuses unless the version is `MAJOR.MINOR.PATCH` with no suffix, no tracked file has changes, the tag does not exist and the version is greater than every existing release tag. It then makes two commits: `release: v0.1.0` (VERSION is `0.1.0`), carrying the annotated tag, and `chore: open 0.1.0+dev`. A failure after the checks puts the repository back as it was. The release commit also writes `X.Y.Z` into the plugin's `"version"` in `.claude-plugin/marketplace.json` (the `+dev` commit leaves it, so `main` keeps advertising the last release; the release refuses unless that file has exactly one such version). It never pushes: it prints the command, for example `git push origin main v0.1.0`. **Pushing the tag publishes the release**: `.github/workflows/release.yml` checks that the tag matches `VERSION`, runs the tests, builds the seven binaries, writes `SHA256SUMS`, and creates the GitHub release as a draft that it publishes only when every step has passed, with the seven binaries, `install.sh`, `install.ps1` and `SHA256SUMS`. A failed run leaves a draft that the next run deletes, so re-running a failed run is safe; a release that was published cannot be re-run (delete it by hand first). A branch started from a release tag keeps `VERSION` at `X.Y.Z` until you set it to `X.Y.Z+dev`, so do that first, or its builds will report the release version and falsely match it. Nix cannot see tags, and `VERSION` must be tracked by git for a flake build.
 
 ## Development
 
@@ -358,6 +440,8 @@ just test      # go test -race -cover ./...; without a C compiler (cgo off) it s
 just build     # dist/agent-bus (dist/agent-bus.exe on Windows)
 just version   # the version a build is stamped with
 ```
+
+`go test ./...` also checks the plugin and the scripts: `skills/skills_test.go` keeps `.claude-plugin/marketplace.json` in the shape Claude Code needs (one entry, the launcher paths, the hook's shell form, no extra component at the repository root, the version rule against `VERSION`) and the embedded skills equal to the files on disk; `internal/scripttest` runs the plugin launcher and `install.sh` (against a local HTTP server, with fake `uname`, `getconf` and `sysctl`) and, on Windows, `install.ps1`. With the `claude` command at hand, `claude plugin validate .` should pass.
 
 ## License
 

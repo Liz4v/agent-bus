@@ -14,8 +14,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
+	"github.com/Liz4v/agent-bus/internal/claudecfg"
 	"github.com/Liz4v/agent-bus/internal/client"
 	"github.com/Liz4v/agent-bus/internal/identity"
 	"github.com/Liz4v/agent-bus/internal/protocol"
@@ -39,6 +41,22 @@ type Env struct {
 	NewClient func(client.Config) (*client.Client, error)
 	// Version is this build's version, shown by status.
 	Version string
+
+	// The fields below are used by setup and setup --remove only.
+
+	// Claude locates Claude Code's files; Cwd is the working directory, Home
+	// the user's home, GOOS the platform setup runs on.
+	Claude claudecfg.Paths
+	Cwd    string
+	Home   string
+	GOOS   string
+	// Executable is os.Executable; LookPath is exec.LookPath.
+	Executable func() (string, error)
+	LookPath   func(string) (string, error)
+	// Exec runs the claude CLI (claudecfg.ExecRunner by default).
+	Exec claudecfg.Runner
+	// Now stamps backup names (time.Now by default).
+	Now func() time.Time
 
 	br *bufio.Reader
 }

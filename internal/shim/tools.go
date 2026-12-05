@@ -436,7 +436,24 @@ type SetupError struct{ Msg string }
 
 func (e *SetupError) Error() string { return e.Msg }
 
-const setupTail = " Then the human must restart this Claude Code / Hermes session, because the broker file is read only when the shim starts. Do not run the command yourself, and do not edit the broker file."
+const setupTail = " A person can run `agent-bus doctor` in a terminal to see what is missing. Then the human must restart this Claude Code / Hermes session, because the broker file is read only when the shim starts. Do not run the command yourself, and do not edit the broker file."
+
+// ResolveSetupError maps a brokerfile.Resolve error to the setup message the
+// tools return when the shim was started without a broker URL. No error may
+// reach the shim unmapped: anything that is not "none" or "several" (a broker
+// file with a bad url or a misnamed file, an unreadable brokers directory) gets
+// its own text, which names the path.
+func ResolveSetupError(err error) *SetupError {
+	var none *brokerfile.NoBrokerError
+	var several *brokerfile.SeveralBrokersError
+	switch {
+	case errors.As(err, &none):
+		return &SetupError{"agent-bus is not set up on this computer. A person must run the hostmaster's invite command (`agent-bus register --broker URL --invite CODE`), or `agent-bus register --broker URL --name NAME`, in a terminal." + setupTail}
+	case errors.As(err, &several):
+		return &SetupError{fmt.Sprintf("Several brokers are set up on this computer (%s), so agent-bus cannot tell which one this session should use. A person must add --broker URL to this session's MCP configuration (for the plugin, set AGENT_BUS_URL in the shell or in the env block of the Claude Code settings), or remove the broker file they no longer use.", strings.Join(several.URLs, ", ")) + setupTail}
+	}
+	return &SetupError{fmt.Sprintf("agent-bus cannot choose a broker: %v.", err) + setupTail}
+}
 
 // CheckSetup resolves the broker URL and loads its broker file from dir. On
 // success it returns the client configuration and the hostmaster hint. If

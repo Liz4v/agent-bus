@@ -1,7 +1,9 @@
 // Command release cuts an agent-bus release: it checks the version and the
-// tree, commits VERSION as X.Y.Z with an annotated tag vX.Y.Z, then commits
-// X.Y.Z+dev so every later build reports a non-release version. It never
-// pushes. It is run by `just release X.Y.Z` and is not shipped.
+// tree, commits VERSION (and the plugin version in .claude-plugin/marketplace.json)
+// as X.Y.Z with an annotated tag vX.Y.Z, then commits X.Y.Z+dev so every later
+// build reports a non-release version; the marketplace keeps advertising the
+// last release. It never pushes. It is run by `just release X.Y.Z` and is not
+// shipped.
 package main
 
 import (
@@ -19,7 +21,14 @@ import (
 var (
 	versionArg = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	tagForm    = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+	// pluginVersion matches the "version": "X.Y.Z" of a marketplace plugin
+	// entry; the file must hold exactly one.
+	pluginVersion = regexp.MustCompile(`("version"\s*:\s*")(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(")`)
 )
+
+// marketplacePath is the plugin marketplace, relative to the repository root.
+var marketplacePath = filepath.Join(".claude-plugin", "marketplace.json")
 
 func main() {
 	if len(os.Args) != 2 {
@@ -116,6 +125,15 @@ func (r *releaser) run(arg string) int {
 		return r.fail("check 4 failed: %s is not greater than the latest release v%d.%d.%d", tag, latest[0], latest[1], latest[2])
 	}
 
+	// Check 5: the marketplace holds exactly one plugin version to rewrite.
+	market, err := os.ReadFile(filepath.Join(r.dir, marketplacePath))
+	if err != nil {
+		return r.fail("check 5 failed: cannot read %s: %v", filepath.ToSlash(marketplacePath), err)
+	}
+	if n := len(pluginVersion.FindAllIndex(market, -1)); n != 1 {
+		return r.fail("check 5 failed: %s must hold exactly one \"version\": \"X.Y.Z\" (the plugin's), found %d", filepath.ToSlash(marketplacePath), n)
+	}
+
 	start, err := r.git("rev-parse", "HEAD")
 	if err != nil {
 		return r.fail("%v", err)
@@ -139,8 +157,12 @@ func (r *releaser) run(arg string) int {
 	if err := r.writeVersion(number + "\n"); err != nil {
 		return rollback("writing VERSION", err)
 	}
-	if _, err := r.git("add", "VERSION"); err != nil {
-		return rollback("staging VERSION", err)
+	updated := pluginVersion.ReplaceAll(market, []byte("${1}"+number+"${5}"))
+	if err := os.WriteFile(filepath.Join(r.dir, marketplacePath), updated, 0o644); err != nil {
+		return rollback("writing the plugin version", err)
+	}
+	if _, err := r.git("add", "VERSION", filepath.ToSlash(marketplacePath)); err != nil {
+		return rollback("staging VERSION and the plugin version", err)
 	}
 	if _, err := r.git("commit", "-m", "release: "+tag); err != nil {
 		return rollback("the release commit", err)
@@ -159,11 +181,13 @@ func (r *releaser) run(arg string) int {
 		return rollback("the development commit", err)
 	}
 
-	fmt.Fprintf(r.stdout, "Released %s: the tag is on the release commit, and VERSION is now %s+dev.\n", tag, number)
+	fmt.Fprintf(r.stdout, "Released %s: the tag is on the release commit (VERSION and the plugin version are %s), and VERSION is now %s+dev.\n", tag, number, number)
 	if branch, err := r.git("symbolic-ref", "--short", "-q", "HEAD"); err == nil && branch != "" {
 		fmt.Fprintf(r.stdout, "Nothing was pushed. To publish: git push origin %s %s\n", branch, tag)
+		fmt.Fprintf(r.stdout, "Pushing the tag publishes the GitHub release through CI (.github/workflows/release.yml).\n")
 	} else {
 		fmt.Fprintf(r.stdout, "Nothing was pushed. HEAD is detached, so these commits are on no branch. To publish the tag only: git push origin %s\n", tag)
+		fmt.Fprintf(r.stdout, "Pushing the tag publishes the GitHub release through CI (.github/workflows/release.yml).\n")
 	}
 	return 0
 }

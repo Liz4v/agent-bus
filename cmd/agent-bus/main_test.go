@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -82,11 +84,27 @@ func TestBuildVersionFallsBackToDev(t *testing.T) {
 // directory, so a human-only command stops at its terminal check.
 func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	isolate(t)
 	t.Setenv("AGENT_BUS_CONFIG_DIR", t.TempDir())
 	t.Setenv("AGENT_BUS_URL", "")
 	var out, errb bytes.Buffer
 	code = run(args, strings.NewReader(""), &out, &errb)
 	return code, out.String(), errb.String()
+}
+
+// isolate keeps a test away from the developer's real Claude Code config, home
+// directory, PATH binaries and environment: doctor and setup look up `claude`
+// and `agent-bus` on PATH and read the Claude config, and this suite is often
+// run from Claude Code's own Bash tool (CLAUDECODE is set there).
+func isolate(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", filepath.Join(home, "plugins"))
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("PATH", t.TempDir())
 }
 
 func TestAdminUsageErrorsExit2(t *testing.T) {
@@ -105,6 +123,9 @@ func TestAdminUsageErrorsExit2(t *testing.T) {
 		if code != 2 {
 			t.Errorf("%s: exit %d, want 2 (%s)", name, code, stderr)
 		}
+		if name == "no broker" && !strings.Contains(stderr, "no broker is set up here") {
+			t.Errorf("no broker: message %q", stderr)
+		}
 		if name != "no broker" && name != "bad flag" && !strings.Contains(stderr, "usage: agent-bus admin") {
 			t.Errorf("%s: no usage in %q", name, stderr)
 		}
@@ -122,14 +143,14 @@ func TestAdminFlagsBeforeOrAfterThePositional(t *testing.T) {
 	} {
 		code, _, stderr := runCLI(t, args...)
 		// It reached the flow: stdin is not a terminal, a human-only refusal.
-		if code != 1 || !strings.Contains(stderr, "human-only") || strings.Contains(stderr, "no broker URL") {
+		if code != 1 || !strings.Contains(stderr, "human-only") || strings.Contains(stderr, "no broker is set up") {
 			t.Errorf("%v: exit %d, stderr %q", args, code, stderr)
 		}
 	}
 }
 
 func TestInviteNeedsABrokerAndPrintsTheCommand(t *testing.T) {
-	if code, _, stderr := runCLI(t, "invite"); code != 2 || !strings.Contains(stderr, "no broker URL") {
+	if code, _, stderr := runCLI(t, "invite"); code != 2 || !strings.Contains(stderr, "no broker is set up here") {
 		t.Errorf("invite without --broker: exit %d, %q", code, stderr)
 	}
 	// Not pinned here: an error, not a usage error.
@@ -193,9 +214,245 @@ func TestRegisterAndPinTakeFingerprintAndInvite(t *testing.T) {
 }
 
 func TestUsageListsAdminAndInvite(t *testing.T) {
-	for _, want := range []string{"admin ", "invite ", "--fingerprint", "--invite"} {
+	for _, want := range []string{"admin ", "invite ", "--fingerprint", "--invite", "doctor ", "setup ", "setup --remove", "install-skills", "[--hostmaster]", "(human only, needs a terminal)", "only broker file"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("usage lacks %q", want)
+		}
+	}
+}
+
+// withBrokerFiles sets up isolated dirs and one broker file per url.
+func withBrokerFiles(t *testing.T, urls ...string) string {
+	t.Helper()
+	isolate(t)
+	dir := t.TempDir()
+	t.Setenv("AGENT_BUS_CONFIG_DIR", dir)
+	t.Setenv("AGENT_BUS_URL", "")
+	for _, u := range urls {
+		if err := brokerfile.Save(dir, brokerfile.File{URL: u, Fingerprint: "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestDefaultBrokerForStatusAdminAndInvite(t *testing.T) {
+	withBrokerFiles(t, "https://h:7700")
+	var out, errb bytes.Buffer
+	if code := run([]string{"invite", "--name", "bob"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("invite: exit %d, %q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "agent-bus register --broker https://h:7700") {
+		t.Errorf("invite stdout: %q", out.String())
+	}
+	if !strings.Contains(errb.String(), "using broker https://h:7700 (the only broker set up here)") {
+		t.Errorf("invite stderr lacks the default note: %q", errb.String())
+	}
+	if strings.Contains(out.String(), "using broker") {
+		t.Errorf("the note leaked into stdout: %q", out.String())
+	}
+	// status reaches the flow (the broker file has no credential)
+	out.Reset()
+	errb.Reset()
+	code := run([]string{"status"}, strings.NewReader(""), &out, &errb)
+	if strings.Contains(errb.String(), "no broker is set up") || strings.Contains(errb.String(), "several") {
+		t.Errorf("status did not use the default: %d %q", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "using broker https://h:7700") {
+		t.Errorf("status lacks the note: %q", errb.String())
+	}
+	// admin reaches the human-only gate
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"admin", "list"}, strings.NewReader(""), &out, &errb); code != 1 || !strings.Contains(errb.String(), "human-only") {
+		t.Errorf("admin list: exit %d, %q", code, errb.String())
+	}
+}
+
+func TestNoBrokerAndSeveralBrokersExit2(t *testing.T) {
+	withBrokerFiles(t)
+	for _, args := range [][]string{{"status"}, {"invite"}, {"admin", "list"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &errb); code != 2 || !strings.Contains(errb.String(), "no broker is set up here") {
+			t.Errorf("%v with none: exit %d, %q", args, code, errb.String())
+		}
+	}
+	withBrokerFiles(t, "https://b:7700", "https://a:7700")
+	for _, args := range [][]string{{"status"}, {"invite"}, {"admin", "list"}} {
+		var out, errb bytes.Buffer
+		code := run(args, strings.NewReader(""), &out, &errb)
+		e := errb.String()
+		if code != 2 || !strings.Contains(e, "several brokers") || strings.Index(e, "https://a:7700") > strings.Index(e, "https://b:7700") {
+			t.Errorf("%v with several: exit %d, %q", args, code, e)
+		}
+	}
+}
+
+func TestEnvBeatsDefaultAndTrustCommandsStillNeedABroker(t *testing.T) {
+	withBrokerFiles(t, "https://a:7700", "https://b:7700")
+	t.Setenv("AGENT_BUS_URL", "https://b:7700")
+	var out, errb bytes.Buffer
+	if code := run([]string{"invite"}, strings.NewReader(""), &out, &errb); code != 0 || !strings.Contains(out.String(), "--broker https://b:7700") {
+		t.Errorf("env: exit %d, %q %q", code, out.String(), errb.String())
+	}
+	if strings.Contains(errb.String(), "the only broker") {
+		t.Errorf("env was announced as a default: %q", errb.String())
+	}
+	// register, pin, unpin and claim never default.
+	withBrokerFiles(t, "https://a:7700")
+	for _, args := range [][]string{{"register", "--name", "bob"}, {"pin"}, {"unpin"}, {"claim", "--name", "bob"}} {
+		out.Reset()
+		errb.Reset()
+		if code := run(args, strings.NewReader(""), &out, &errb); code != 2 || !strings.Contains(errb.String(), "no broker URL") {
+			t.Errorf("%v: exit %d, %q", args, code, errb.String())
+		}
+	}
+}
+
+func TestDoctorReportsAnUnreachableBrokerWithoutATerminal(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Setenv("AGENT_BUS_CONFIG_DIR", dir)
+	t.Setenv("AGENT_BUS_URL", "")
+	// a closed loopback port: nothing answers, and no DNS or network is needed
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	const pin = "SHA256:" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	const cred = "CREDENTIAL-MUST-NOT-APPEAR"
+	if err := brokerfile.Save(dir, brokerfile.File{URL: "https://" + addr, Fingerprint: pin, Credential: cred, Account: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"doctor"}, strings.NewReader(""), &out, &errb)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "FAIL live: cannot reach the broker") || !strings.Contains(got, "OK   broker: https://"+addr) {
+		t.Errorf("report:\n%s", got)
+	}
+	if strings.Contains(got, cred) || strings.Contains(errb.String(), cred) {
+		t.Error("the credential was printed")
+	}
+}
+
+func TestDoctorUsageAndResolution(t *testing.T) {
+	if code, _, _ := runCLI(t, "doctor", "--nope"); code != 2 {
+		t.Errorf("bad flag: exit %d, want 2", code)
+	}
+	if code, _, stderr := runCLI(t, "doctor", "extra"); code != 2 || !strings.Contains(stderr, "usage: agent-bus doctor") {
+		t.Errorf("extra argument: exit %d, %q", code, stderr)
+	}
+	// no broker file: a FAIL row, not a usage error
+	code, stdout, _ := runCLI(t, "doctor")
+	if code != 1 || !strings.Contains(stdout, "FAIL broker: no broker is set up") {
+		t.Errorf("no broker: exit %d\n%s", code, stdout)
+	}
+}
+
+func TestInstallSkillsWritesRewritesAndLeavesLinksAlone(t *testing.T) {
+	isolate(t)
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	var out, errb bytes.Buffer
+	if code := run([]string{"install-skills"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "written "+filepath.Join(cfg, "skills", "agent-bus")) {
+		t.Errorf("output: %s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "agent-bus", "SKILL.md")); err != nil {
+		t.Error("SKILL.md not written")
+	}
+	if _, err := os.Stat(filepath.Join(cfg, "skills", "agent-bus-hostmaster")); err == nil {
+		t.Error("the hostmaster skill was written without --hostmaster")
+	}
+	// a second run changes nothing; a new build version rewrites the stamp
+	out.Reset()
+	if code := run([]string{"install-skills"}, strings.NewReader(""), &out, &errb); code != 0 || !strings.Contains(out.String(), "unchanged") {
+		t.Errorf("second run: exit %d, %q", code, out.String())
+	}
+	old := version
+	version = "v9.9.9"
+	t.Cleanup(func() { version = old })
+	out.Reset()
+	if code := run([]string{"install-skills", "--hostmaster"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "written "+filepath.Join(cfg, "skills", "agent-bus")) || !strings.Contains(out.String(), "agent-bus-hostmaster") {
+		t.Errorf("rewrite with --hostmaster: %s", out.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(cfg, "skills", "agent-bus", ".agent-bus-skill.json")); !strings.Contains(string(b), "v9.9.9") {
+		t.Errorf("stamp: %s", b)
+	}
+}
+
+func TestInstallSkillsLeavesADeveloperLinkAlone(t *testing.T) {
+	isolate(t)
+	cfg := os.Getenv("CLAUDE_CONFIG_DIR")
+	checkout := filepath.Join(t.TempDir(), "agent-bus")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, "SKILL.md"), []byte("dev"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(cfg, "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(checkout, filepath.Join(cfg, "skills", "agent-bus")); err != nil {
+		t.Skip("cannot make symlinks here:", err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"install-skills"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "left alone") || !strings.Contains(out.String(), "developer link") {
+		t.Errorf("output: %s", out.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(checkout, "SKILL.md")); string(b) != "dev" {
+		t.Error("the link target was overwritten")
+	}
+	if code, _, _ := runCLI(t, "install-skills", "--nope"); code != 2 {
+		t.Errorf("bad flag: exit %d", code)
+	}
+}
+
+func TestSetupRefusesWithoutATerminal(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Setenv("AGENT_BUS_CONFIG_DIR", dir)
+	t.Setenv("AGENT_BUS_URL", "")
+	const pin = "SHA256:" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	if err := brokerfile.Save(dir, brokerfile.File{URL: "https://h:7700", Fingerprint: pin, Credential: "c", Account: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"setup"}, {"setup", "--remove"}} {
+		var out, errb bytes.Buffer
+		code := run(args, strings.NewReader("yes\n"), &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "human-only") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errb.String())
+		}
+		if strings.Contains(out.String(), "doctor") {
+			t.Errorf("%v: doctor ran after a refusal:\n%s", args, out.String())
+		}
+	}
+	if _, err := os.Stat(os.Getenv("CLAUDE_CONFIG_DIR")); err == nil {
+		t.Error("a refused setup wrote the Claude config")
+	}
+}
+
+func TestSetupFlagParsing(t *testing.T) {
+	for name, args := range map[string][]string{
+		"remove with broker": {"setup", "--remove", "--broker", "https://h:7700"},
+		"bad flag":           {"setup", "--nope"},
+		"extra argument":     {"setup", "now"},
+	} {
+		if code, _, _ := runCLI(t, args...); code != 2 {
+			t.Errorf("%s: exit %d, want 2", name, code)
 		}
 	}
 }

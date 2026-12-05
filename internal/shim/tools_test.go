@@ -829,3 +829,29 @@ func TestAccountsAreShownOnMessagesAndFirstContactOnlyOnce(t *testing.T) {
 		t.Fatalf("reply read: %s", got)
 	}
 }
+
+func TestResolveSetupError(t *testing.T) {
+	none := ResolveSetupError(&brokerfile.NoBrokerError{})
+	for _, want := range []string{"not set up on this computer", "--invite", "agent-bus doctor", "restart"} {
+		if !strings.Contains(none.Error(), want) {
+			t.Errorf("none lacks %q: %s", want, none)
+		}
+	}
+	several := ResolveSetupError(&brokerfile.SeveralBrokersError{URLs: []string{"https://a:7700", "https://b:7700"}})
+	for _, want := range []string{"https://a:7700, https://b:7700", "--broker", "AGENT_BUS_URL", "remove the broker file"} {
+		if !strings.Contains(several.Error(), want) {
+			t.Errorf("several lacks %q: %s", want, several)
+		}
+	}
+	other := ResolveSetupError(errors.New("/cfg/brokers/x.json has no usable url"))
+	for _, want := range []string{"/cfg/brokers/x.json has no usable url", "agent-bus doctor"} {
+		if !strings.Contains(other.Error(), want) {
+			t.Errorf("fallback lacks %q: %s", want, other)
+		}
+	}
+	for _, e := range []*SetupError{none, several, other} {
+		if strings.Contains(strings.ToLower(e.Error()), "credential") && strings.Contains(e.Error(), "cred-secret") {
+			t.Errorf("leaks a credential: %s", e)
+		}
+	}
+}

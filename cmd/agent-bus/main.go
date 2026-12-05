@@ -4,13 +4,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,13 +22,16 @@ import (
 
 	"github.com/Liz4v/agent-bus/internal/broker"
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
+	"github.com/Liz4v/agent-bus/internal/claudecfg"
 	"github.com/Liz4v/agent-bus/internal/client"
+	"github.com/Liz4v/agent-bus/internal/doctor"
 	"github.com/Liz4v/agent-bus/internal/enroll"
 	"github.com/Liz4v/agent-bus/internal/hermeswake"
 	"github.com/Liz4v/agent-bus/internal/hook"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 	"github.com/Liz4v/agent-bus/internal/shim"
 	"github.com/Liz4v/agent-bus/internal/wait"
+	"github.com/Liz4v/agent-bus/skills"
 )
 
 var version = "dev"
@@ -55,16 +61,24 @@ commands:
   register    ask for an account:           --broker https://host:7700 --name NAME   (human only)
               [--fingerprint SHA256:...] [--invite CODE]   (both come from the hostmaster's invite command)
   claim       become the hostmaster:        --broker https://host:7700 --name NAME   (human only)
+              (pin, unpin, register and claim always need --broker or AGENT_BUS_URL)
+  setup       configure Claude Code:        [--broker URL]  the MCP server, the Stop hook and the skills
+              (human only, needs a terminal); setup --remove undoes it (human only, needs a terminal)
+  doctor      check this computer:          [--broker URL]  read-only report with fixes; exit 1 on a failure
+  install-skills  write the Claude Code skills: [--hostmaster]
   admin       hostmaster tasks:             admin list|approve NAME|reject NAME|remove NAME|max N|invite NAME
-              --broker https://host:7700   (human only, needs a terminal; reject and remove ask for yes)
-  invite      print a register command with your pin: --broker https://host:7700 [--name NAME]   (human only; no network)
-  status      show your account's state:    [--broker https://host:7700]  (works without a terminal)
-  shim        run the MCP shim (stdio):     --broker https://host:7700  (or AGENT_BUS_URL)
+              [--broker URL]   (human only, needs a terminal; reject and remove ask for yes)
+  invite      print a register command with your pin: [--broker URL] [--name NAME]   (human only; no network)
+  status      show your account's state:    [--broker URL]  (works without a terminal)
+  shim        run the MCP shim (stdio):     [--broker URL]  (or AGENT_BUS_URL)
   wait        block until messages wait:    --socket <path from the wake_command tool>
   hermes-wake wake a Hermes gateway:        --socket <path> --url <webhook> --secret-file <file>
               (shim side: shim --wake-socket <path>; both default to AGENT_BUS_WAKE_SOCKET)
   hook stop   Claude Code Stop hook (reads the hook JSON on stdin)
   version     print the version
+
+Where --broker is optional, the broker comes from --broker, else AGENT_BUS_URL,
+else the only broker file set up on this computer (several files: say which).
 
 AGENT_BUS_LOG=debug|info|warn|error sets the log level of broker, shim and
 hermes-wake (default info; debug adds every successful broker sync).
@@ -87,8 +101,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runBrokerControl(args[1], args[2:], stdout, stderr)
 		}
 		return runBroker(ctx, args[1:], stderr)
-	case "pin", "unpin", "register", "claim", "status":
+	case "pin", "unpin", "register", "claim":
 		return runEnroll(ctx, args[0], args[1:], stdin, stdout, stderr)
+	case "status":
+		return runStatus(ctx, args[1:], stdin, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "install-skills":
+		return runInstallSkills(args[1:], stdout, stderr)
+	case "setup":
+		return runSetup(ctx, args[1:], stdin, stdout, stderr)
 	case "admin":
 		return runAdmin(ctx, args[1:], stdin, stdout, stderr)
 	case "invite":
@@ -153,7 +175,46 @@ func runBrokerControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runEnroll runs the human-side setup commands.
+// brokerFlagHelp is the --broker help text of the commands that default to
+// the single broker file.
+const brokerFlagHelp = "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL; with neither, the only broker file set up here is used)"
+
+// resolveBroker picks the broker for a command that may default (D1): the
+// flag, then AGENT_BUS_URL, then the single broker file. A resolution error is
+// printed and code is not 0 (the command exits with it). A default is announced on
+// stderr, so that stdout stays clean. code is 0 on success, 2 for a
+// resolution error and 1 when there is no configuration directory.
+func resolveBroker(cmd, flagURL string, stderr io.Writer) (url string, code int) {
+	dir, err := brokerfile.Dir()
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus %s: %v\n", cmd, err)
+		return "", 1
+	}
+	r, err := brokerfile.Resolve(dir, flagURL, os.Getenv("AGENT_BUS_URL"))
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus %s: %s\n", cmd, resolveMessage(err))
+		return "", 2
+	}
+	if r.Source == brokerfile.SourceDefault {
+		fmt.Fprintf(stderr, "agent-bus: using broker %s (the only broker set up here)\n", r.URL)
+	}
+	return r.URL, 0
+}
+
+// resolveMessage words a brokerfile.Resolve error for a terminal.
+func resolveMessage(err error) string {
+	var none *brokerfile.NoBrokerError
+	var several *brokerfile.SeveralBrokersError
+	switch {
+	case errors.As(err, &none):
+		return "no broker is set up here and none was given; pass --broker https://<host>:7700 or set AGENT_BUS_URL, or run the hostmaster's invite command (`agent-bus register --broker URL --invite CODE`)"
+	case errors.As(err, &several):
+		return "several brokers are set up here:\n  " + strings.Join(several.URLs, "\n  ") + "\nsay which one with --broker or AGENT_BUS_URL"
+	}
+	return err.Error()
+}
+
+// runEnroll runs the human-side trust commands (pin, unpin, register, claim).
 func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -195,14 +256,195 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 		err = env.Register(ctx, *brokerURL, *name, *fingerprint, *invite)
 	case "claim":
 		err = env.Claim(ctx, *brokerURL, *name)
-	case "status":
-		err = env.Status(ctx, *brokerURL)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-bus %s: %v\n", cmd, err)
 		return 1
 	}
 	return 0
+}
+
+// runStatus is `agent-bus status`: it defaults to the single broker file.
+func runStatus(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	url, code := resolveBroker("status", *brokerURL, stderr)
+	if code != 0 {
+		return code
+	}
+	dir, err := brokerfile.Dir()
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus status: %v\n", err)
+		return 1
+	}
+	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir,
+		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
+	if err := env.Status(ctx, url); err != nil {
+		fmt.Fprintf(stderr, "agent-bus status: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// newDoctorEnv wires doctor to the real process: the one place that reads the
+// environment, so the doctor package itself never does.
+func newDoctorEnv(stdout io.Writer) (*doctor.Env, error) {
+	dir, err := brokerfile.Dir()
+	if err != nil {
+		return nil, err
+	}
+	paths, err := claudecfg.NewPaths()
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	home, _ := os.UserHomeDir()
+	return &doctor.Env{
+		Stdout: stdout, ConfigDir: dir, Claude: paths, Cwd: cwd, Home: home,
+		GOOS: runtime.GOOS, Version: buildVersion(),
+		Executable: os.Executable, LookPath: exec.LookPath, Getenv: os.Getenv,
+		RuntimeDir: os.Getenv("XDG_RUNTIME_DIR"), TempDir: os.TempDir(), UID: os.Getuid(),
+		Exec: claudecfg.ExecRunner, NewClient: client.New,
+	}, nil
+}
+
+// runDoctor is `agent-bus doctor`: a read-only report. It needs no terminal,
+// so agents may run it. Exit 1 when any check FAILs.
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprint(stderr, "usage: agent-bus doctor [--broker URL]\n")
+		return 2
+	}
+	env, err := newDoctorEnv(stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus doctor: %v\n", err)
+		return 1
+	}
+	return env.Run(ctx, *brokerURL, os.Getenv("AGENT_BUS_URL"))
+}
+
+// runInstallSkills is `agent-bus install-skills [--hostmaster]`: it writes the
+// embedded skills into the Claude Code skills directory, one line per skill. A
+// developer symlink or a directory agent-bus didn't write is left alone, which
+// is not a failure. It needs no terminal.
+func runInstallSkills(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("install-skills", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	hostmaster := fs.Bool("hostmaster", false, "also install the skill for the hostmaster's admin tools")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprint(stderr, "usage: agent-bus install-skills [--hostmaster]\n")
+		return 2
+	}
+	paths, err := claudecfg.NewPaths()
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus install-skills: %v\n", err)
+		return 1
+	}
+	code := 0
+	for _, name := range skills.Names() {
+		if name == skills.Hostmaster && !*hostmaster {
+			continue
+		}
+		content, err := skills.Read(name)
+		if err == nil {
+			var res claudecfg.SkillResult
+			res, err = claudecfg.InstallSkill(paths.Skills(), name, content, buildVersion())
+			if err == nil {
+				fmt.Fprintln(stdout, skillLine(paths.Skills(), name, res))
+				continue
+			}
+		}
+		fmt.Fprintf(stderr, "agent-bus install-skills: %s: %v\n", name, err)
+		code = 1
+	}
+	return code
+}
+
+func skillLine(dir, name string, res claudecfg.SkillResult) string {
+	path := filepath.Join(dir, name)
+	switch res.Action {
+	case claudecfg.SkillWritten:
+		return "written " + path
+	case claudecfg.SkillUnchanged:
+		return "unchanged " + path
+	}
+	if res.Info.Status == claudecfg.SkillDevLink {
+		return fmt.Sprintf("left alone %s (a developer link to %s)", path, res.Info.Target)
+	}
+	return "left alone " + path + " (not written by agent-bus)"
+}
+
+// runSetup is `agent-bus setup [--remove] [--broker URL]`, a human-only
+// terminal command. After a setup that got past the refusals and the
+// confirmation (Setup returned nil or a *PartialError), including a run that
+// changed nothing, it runs doctor and prints the restart note. Exit 1 on a
+// refusal, a decline, a partial failure or a doctor FAIL; 2 on bad usage.
+func runSetup(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	remove := fs.Bool("remove", false, "undo setup: remove the MCP server, the Stop hook and the skills agent-bus wrote")
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 || (*remove && *brokerURL != "") {
+		fmt.Fprint(stderr, "usage: agent-bus setup [--broker URL]\n       agent-bus setup --remove\n")
+		return 2
+	}
+	denv, err := newDoctorEnv(stdout)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus setup: %v\n", err)
+		return 1
+	}
+	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: denv.ConfigDir,
+		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion(),
+		Claude: denv.Claude, Cwd: denv.Cwd, Home: denv.Home, GOOS: denv.GOOS,
+		Executable: denv.Executable, LookPath: denv.LookPath, Exec: denv.Exec}
+	if *remove {
+		err := env.SetupRemove(ctx)
+		return setupExit(err, stderr)
+	}
+	err = env.Setup(ctx, *brokerURL, os.Getenv("AGENT_BUS_URL"))
+	var partial *enroll.PartialError
+	if err != nil && !errors.As(err, &partial) {
+		fmt.Fprintf(stderr, "agent-bus setup: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "\nChecking the result with agent-bus doctor:")
+	code := denv.Run(ctx, *brokerURL, os.Getenv("AGENT_BUS_URL"))
+	fmt.Fprintln(stdout, "\nRestart Claude Code (every running session) so it loads the changes.")
+	if partial != nil {
+		return 1
+	}
+	return code
+}
+
+func setupExit(err error, stderr io.Writer) int {
+	var partial *enroll.PartialError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &partial):
+		return 1
+	}
+	fmt.Fprintf(stderr, "agent-bus setup: %v\n", err)
+	return 1
 }
 
 const adminUsage = `usage: agent-bus admin <action> [--broker URL]
@@ -235,7 +477,7 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	fs := flag.NewFlagSet("admin "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
 	// Go's flag package stops at the first non-flag argument, so parse, take
 	// the one positional, and parse what follows it with the same FlagSet.
 	if err := fs.Parse(rest); err != nil {
@@ -268,9 +510,9 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		}
 		n = v
 	}
-	if strings.TrimSpace(*brokerURL) == "" {
-		fmt.Fprintf(stderr, "agent-bus admin %s: no broker URL; pass --broker https://<host>:7700 or set AGENT_BUS_URL\n", action)
-		return 2
+	url, code := resolveBroker("admin "+action, *brokerURL, stderr)
+	if code != 0 {
+		return code
 	}
 	dir, err := brokerfile.Dir()
 	if err != nil {
@@ -281,17 +523,17 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
 	switch action {
 	case "list":
-		err = env.AdminList(ctx, *brokerURL)
+		err = env.AdminList(ctx, url)
 	case "approve":
-		err = env.AdminApprove(ctx, *brokerURL, positional)
+		err = env.AdminApprove(ctx, url, positional)
 	case "reject":
-		err = env.AdminReject(ctx, *brokerURL, positional)
+		err = env.AdminReject(ctx, url, positional)
 	case "remove":
-		err = env.AdminRemove(ctx, *brokerURL, positional)
+		err = env.AdminRemove(ctx, url, positional)
 	case "max":
-		err = env.AdminMax(ctx, *brokerURL, n)
+		err = env.AdminMax(ctx, url, n)
 	case "invite":
-		err = env.AdminInvite(ctx, *brokerURL, positional)
+		err = env.AdminInvite(ctx, url, positional)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-bus admin %s: %v\n", action, err)
@@ -305,14 +547,14 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("invite", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
 	name := fs.String("name", "", "the new user's account name (optional)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if strings.TrimSpace(*brokerURL) == "" {
-		fmt.Fprint(stderr, "agent-bus invite: no broker URL; pass --broker https://<host>:7700 or set AGENT_BUS_URL\n")
-		return 2
+	url, code := resolveBroker("invite", *brokerURL, stderr)
+	if code != 0 {
+		return code
 	}
 	dir, err := brokerfile.Dir()
 	if err != nil {
@@ -320,7 +562,7 @@ func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir, Version: buildVersion()}
-	if err := env.Invite(*brokerURL, *name); err != nil {
+	if err := env.Invite(url, *name); err != nil {
 		fmt.Fprintf(stderr, "agent-bus invite: %v\n", err)
 		return 1
 	}
@@ -373,7 +615,7 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("shim", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	wakeSocket := fs.String("wake-socket", os.Getenv("AGENT_BUS_WAKE_SOCKET"), "fixed wake socket path (or AGENT_BUS_WAKE_SOCKET); for the Hermes sidecar")
-	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
+	brokerURL := fs.String("broker", "", brokerFlagHelp)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -390,7 +632,14 @@ func runShim(ctx context.Context, args []string, stderr io.Writer) int {
 		setupErr = &shim.SetupError{Msg: "agent-bus cannot find its configuration directory: " + err.Error()}
 	} else {
 		var cfg client.Config
-		cfg, hostmaster, setupErr = shim.CheckSetup(*brokerURL, dir)
+		if r, rerr := brokerfile.Resolve(dir, *brokerURL, os.Getenv("AGENT_BUS_URL")); rerr != nil {
+			setupErr = shim.ResolveSetupError(rerr)
+		} else {
+			if r.Source == brokerfile.SourceDefault {
+				log.Info("using the only broker set up here", "broker", r.URL)
+			}
+			cfg, hostmaster, setupErr = shim.CheckSetup(r.URL, dir)
+		}
 		if setupErr == nil {
 			cfg.Version = buildVersion()
 			if c, err = client.New(cfg); err != nil {

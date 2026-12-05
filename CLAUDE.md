@@ -11,11 +11,15 @@ just test                                  # go test -race -cover ./... (drops -
 just build                                 # dist/agent-bus (CGO_ENABLED=0; the sqlite driver is pure Go)
 go test -race -run TestName ./internal/shim   # a single test
 go test -race ./internal/e2e               # real broker + several shims end to end
-just linux-arm64 | linux-armv7             # cross-builds into dist/
+just linux-amd64 | linux-arm64 | linux-armv7 | darwin-amd64 | darwin-arm64   # cross-builds into dist/
 just windows-amd64 | windows-arm64         # client-side Windows builds
 agent-bus admin list|approve|reject|remove|max|invite   # the hostmaster's terminal commands (human only, TTY-gated; never run them as an agent); `agent-bus invite` prints a register command with the pin
+agent-bus setup [--remove]                 # configures Claude Code (MCP server, Stop hook, skills): human only, TTY-gated; never run it as an agent
+agent-bus doctor [--broker URL]            # read-only report with fixes, exit 1 on a FAIL; agents may run it (so may `status`)
+agent-bus install-skills [--hostmaster]    # writes the two skills into ~/.claude/skills (only run it when asked)
+claude plugin validate .                   # checks .claude-plugin/marketplace.json, when the claude CLI is present
 just version                               # the build version from VERSION + git (what -ldflags stamps)
-just release X.Y.Z                         # cuts a release: HUMAN ONLY, never run it unasked (it commits and tags; tools/release has its own tests)
+just release X.Y.Z                         # cuts a release: HUMAN ONLY, never run it unasked (it commits and tags, and writes X.Y.Z into the plugin version of .claude-plugin/marketplace.json; tools/release has its own tests). Pushing the tag publishes the GitHub release (.github/workflows/release.yml)
 BROKER_HOST=user@host just deploy          # upload + rename over the installed binary + restart
 ```
 
@@ -32,6 +36,12 @@ One Go binary (`cmd/agent-bus`, hand-rolled subcommand dispatch) with several ro
 - **hook stop** (`internal/hook`): Claude Code Stop hook that tells an about-to-idle agent about unread messages or an unarmed wake. Fails open (prints nothing, exit 0). It finds the shim socket via a PPID index file or process ancestry, which is why wrapper scripts must `exec` the shim.
 - **hermes-wake** (`internal/hermeswake`): sidecar for Hermes Agent. Same wake-socket protocol as `wait`, but POSTs a signed webhook instead; the shim uses a fixed socket path (`AGENT_BUS_WAKE_SOCKET`) in that mode.
 - **platform** (`internal/platform`): the only place for Unix/Windows differences (owner and mode checks, which are skipped on Windows, socket chmod, the wake lock, the stale-socket error, the temp directory name). The Stop hook's parent lookup is per OS in `internal/hook/parent_*.go`. Keep `GOOS=windows go vet ./...` clean.
+- **skills** (`skills/skills.go`): `//go:embed */SKILL.md`, so the binary carries the very files the plugin serves and `install-skills` writes. `skills/skills_test.go` also holds the `marketplace.json` invariants.
+- **claudecfg** (`internal/claudecfg`): the only code that knows where Claude Code keeps things. Paths (`CLAUDE_CONFIG_DIR`, `~/.claude.json`, plugins root), the ordered raw-JSON edit that keeps a settings file's key order (`jsonedit.go`), the Stop hook recognition and edit and the backed-up atomic `WriteSettings` (`hooks.go`), MCP registrations at user, local and project scope (`mcp.go`), installed plugins (`plugins.go`), the sandbox verdict (`sandbox.go`), skills with the `.agent-bus-skill.json` marker (`skills.go`), the `claude` CLI and its version gate `ExecHooksMin = 2.1.139` (`cli.go`). Pure functions over bytes plus small writers; `claude mcp` is the only way setup writes `~/.claude.json`.
+- **doctor** (`internal/doctor`): read-only checks (`Check{Area, Level, Msg, Fix}`), all I/O and the environment injected through `Env` (no `os.Getenv` in the package; a test greps for it). The broker resolution adds the Claude Code settings `env` after the process environment. It never prints a credential and writes nothing.
+- **setup** (`internal/enroll/setup.go`): `Setup` and `SetupRemove`, human-only, a plan then a typed yes, steps in the order skills, hook, MCP, failures collected in a `*PartialError`; `cmd/agent-bus` runs doctor after a `Setup` that returned nil or a `PartialError`.
+- **plugin and releases**: `.claude-plugin/marketplace.json` lists one Unix-only plugin whose root is the repository (no `plugin.json`; inline `mcpServers` and a shell-form `hooks`), started through `plugin/agent-bus-launch` (POSIX `sh`, `exec`s the binary so the shim stays Claude Code's direct child). Never add a root `.mcp.json`, `hooks/hooks.json` or `bin/`. `install.sh` and `install.ps1` download from the GitHub release and verify `SHA256SUMS`; `internal/scripttest` tests them and the launcher. `.github/workflows/release.yml` builds the seven binaries on a `vX.Y.Z` tag and publishes a draft last.
+- **default broker** (`brokerfile.List` and `Resolve`): `status`, `doctor`, `setup`, `shim`, `admin` and `invite` take `--broker`, else `AGENT_BUS_URL`, else the only broker file; `pin`, `unpin`, `register` and `claim` still require an explicit URL. The shim maps resolution errors through `shim.ResolveSetupError`.
 - `internal/protocol` holds the wire types, error codes and every shared constant (grace periods, read caps; the name rules are in `accounts.go`). `internal/client` is the typed broker client. `internal/e2e` wires a real broker to real shims.
 
 Behaviours that span several files: peers are addressed by a bare, broker-wide unique name (case-insensitive; `admin` and `agent-bus` reserved; no listing); `text`, `peer_left`, `peer_removed` and `registration_pending` wake an idle session, while `peer_disconnected`/`peer_reconnected` are informational; a `room_post` wakes only when the broker set its per-recipient flag from the recipient's wake level (`protocol.Wakes`, not `IsWaking`), and room events (`room_joined`, `room_left`, `room_member`) never wake; room content, like peer content, is always framed as untrusted; a send to a name nobody holds fails at once and keeps nothing; the first text a session gets from a new sender session is flagged first-contact; messages are deleted on read; peer content is always framed as untrusted data (see "Security model" in the README before touching `read` output).
@@ -49,7 +59,10 @@ Behaviours that span several files: peers are addressed by a bare, broker-wide u
 - account limits and codes (`DefaultMaxAccounts`, `PendingLimit`, `PendingExpiry`, `RetiredKeep`, error codes) in `internal/protocol/accounts.go`, vs both skills and the README;
 - the feature names and requirement lists in `internal/protocol/features.go`, and the refusal texts in `internal/shim/negotiate.go` and `internal/shim/tools.go` (`missingFeatureText`), vs both skills and the README ("The agent workflow", "Security model");
 - invite limits and expiry, and the pending limit and expiry, in `internal/protocol/accounts.go` vs both skills and the README;
-- the human-only commands (`pin`, `unpin`, `register`, `claim`, `admin`, `invite`) and the setup messages in `internal/shim/tools.go` (`CheckSetup`) vs the "Accounts" section of `SKILL.md`.
+- the human-only commands (`pin`, `unpin`, `register`, `claim`, `setup`, `admin`, `invite`) and the setup messages in `internal/shim/tools.go` (`CheckSetup`, `ResolveSetupError`, `setupTail`) vs the "Accounts" section of `SKILL.md`;
+- `.claude-plugin/marketplace.json` and `plugin/agent-bus-launch` (the tool prefix `mcp__plugin_agent-bus_agent-bus__`, the shell-form hook, the launcher search order) vs the README's plugin text and both skills; `tools/release` must still find exactly one plugin `"version"`;
+- the `doctor` rows and fix texts (`internal/doctor`), the `setup` plan and failure texts (`internal/enroll/setup.go`), the minimum Claude Code version, the sandbox findings (`internal/claudecfg/sandbox.go`) and the broker-default rules vs the README ("Connect a Claude Code session", "Doctor", "Bash sandbox", "The Stop hook") and `SKILL.md`;
+- the install scripts and `release.yml` (asset names, the supported platforms, `AGENT_BUS_*` variables) vs the README's install step and "Releasing".
 
 Also keep the tool descriptions in `internal/shim/tools.go` and the Hermes sidecar consistent with the same behaviour.
 

@@ -1,0 +1,129 @@
+name: release
+
+# Pushing a tag vX.Y.Z (made by `just release X.Y.Z`) builds every platform and
+# publishes the GitHub release. The release is created as a draft and published
+# only at the end, so a failure at any step publishes nothing; a re-run deletes
+# the draft a failed run left behind. A release that was published cannot be
+# re-run: delete it by hand first.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      # The trigger glob is looser than a version number (v01.2.3 matches it),
+      # so the tag is checked again; any other tag is a no-op.
+      - name: check the tag
+        id: tag
+        shell: bash
+        run: |
+          if [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is not a release tag vX.Y.Z; nothing to do"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.tag.outputs.valid == 'true'
+      # The toolchain pinned in mise.toml, as in development and in test.yml.
+      - uses: jdx/mise-action@v5
+        if: steps.tag.outputs.valid == 'true'
+
+      - name: the tag matches VERSION and the build version
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        run: |
+          want="${TAG#v}"
+          have="$(tr -d '[:space:]' < VERSION)"
+          if [ "$have" != "$want" ]; then
+            echo "::error::VERSION is $have but the tag is $TAG; cut releases with just release X.Y.Z"
+            exit 1
+          fi
+          built="$(just version)"
+          if [ "$built" != "$TAG" ]; then
+            echo "::error::just version says $built, not $TAG (is this tag on the release commit?)"
+            exit 1
+          fi
+
+      - name: vet and test
+        if: steps.tag.outputs.valid == 'true'
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: build every platform
+        if: steps.tag.outputs.valid == 'true'
+        run: just linux-amd64 linux-arm64 linux-armv7 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64
+
+      - name: the linux-amd64 binary reports the tag
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        run: |
+          got="$(dist/agent-bus-linux-amd64 version)"
+          if [ "$got" != "agent-bus $TAG" ]; then
+            echo "::error::the binary says '$got', expected 'agent-bus $TAG'"
+            exit 1
+          fi
+
+      - name: add the install scripts and checksums
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        run: |
+          cp install.sh install.ps1 dist/
+          cd dist
+          sha256sum agent-bus-linux-amd64 agent-bus-linux-arm64 agent-bus-linux-armv7 \
+            agent-bus-darwin-amd64 agent-bus-darwin-arm64 \
+            agent-bus-windows-amd64.exe agent-bus-windows-arm64.exe \
+            install.sh install.ps1 > SHA256SUMS
+          cat SHA256SUMS
+
+      # gh does not read the token from the checkout, so it is passed here.
+      - name: remove a draft left by a failed run
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$state" = "true" ]; then
+              gh release delete "$TAG" --yes
+            else
+              echo "::error::$TAG is already published; delete that release by hand before re-running"
+              exit 1
+            fi
+          fi
+
+      - name: create the draft release
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes \
+            dist/agent-bus-linux-amd64 dist/agent-bus-linux-arm64 dist/agent-bus-linux-armv7 \
+            dist/agent-bus-darwin-amd64 dist/agent-bus-darwin-arm64 \
+            dist/agent-bus-windows-amd64.exe dist/agent-bus-windows-arm64.exe \
+            dist/install.sh dist/install.ps1 dist/SHA256SUMS
+
+      - name: publish the release
+        if: steps.tag.outputs.valid == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$TAG" --draft=false
