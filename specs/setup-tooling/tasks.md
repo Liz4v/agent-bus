@@ -13,7 +13,7 @@
 
 - [x] Step 1: `internal/brokerfile`: add `List(dir)` and `Resolve(dir, flagURL, envURL) (Resolved{URL, Source}, error)`, with `*NoBrokerError` and `*SeveralBrokersError` (D1).
   - Tests: flag beats env beats default; one file (complete, or without pin or credential); none (no `brokers/` dir, and an empty one); several (sorted list); dot-files ignored; a file with an empty or bad `url`; a file whose name isn't `PathFor(url)` (error names the path); a loose-mode file still resolves.
-- [ ] Step 2: Create package `skills` (`skills/skills.go`): `//go:embed */SKILL.md`, `Names()` (sorted), `Read(name)` and the `Hostmaster` name.
+- [x] Step 2: Create package `skills` (`skills/skills.go`): `//go:embed */SKILL.md`, `Names()` (sorted), `Read(name)` and the `Hostmaster` name.
   - `skills/skills_test.go` checks the embedded set against the directories on disk, byte for byte.
   - The marketplace checks come in Step 24.
 

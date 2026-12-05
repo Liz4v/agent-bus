@@ -1,10 +1,11 @@
 {
   "feature": "setup-tooling",
   "status": "in-progress",
-  "current_step": 2,
+  "current_step": 3,
   "total_steps": 33,
   "completed_steps": [
-    1
+    1,
+    2
   ],
   "errors": [],
   "notes": [
