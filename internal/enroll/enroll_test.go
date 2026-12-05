@@ -183,7 +183,7 @@ func TestRegisterWritesCredentialAt0600(t *testing.T) {
 	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", fi, err)
 	}
-	if !strings.Contains(f.out.String(), "waiting for the hostmaster") {
+	if !strings.Contains(f.out.String(), "waiting for the hostmaster") || strings.Contains(f.out.String(), "The invite did not") {
 		t.Fatalf("output: %s", f.out)
 	}
 	if strings.Contains(f.out.String(), got.Credential) {
@@ -603,6 +603,9 @@ func TestRegisterWithInviteAgainstOldBrokerReportsPending(t *testing.T) {
 	out := f.out.String()
 	if !strings.Contains(out, "waiting for the hostmaster's approval") || strings.Contains(out, "the account is active") {
 		t.Fatalf("output: %s", out)
+	}
+	if !strings.Contains(out, "The invite did not activate the account") {
+		t.Fatalf("no hint that the invite went unused: %s", out)
 	}
 	if got := f.file(); got.Account != "guest" || got.Credential != "cred" {
 		t.Fatalf("file: %+v", got)
