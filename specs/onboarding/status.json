@@ -40,6 +40,7 @@
     "Critic round 2 (2026-12-04): 1B/3W/7N applied, 0 decisions open, verdict Blockers fixed, verify next round.",
     "Critic round 3 (2026-12-04): 0B/2W/3N applied (2 notes skipped), 0 decisions open, verdict Approved.",
     "Coder (2026-12-04): all 29 steps done. Coverage: internal/broker 85.7% (invites.go >= 80%), internal/enroll 81.0%, internal/client 93.0%.",
-    "Fix round (2026-12-04): E1 done, admin.go error-branch tests added; enroll coverage 84.2%."
+    "Fix round (2026-12-04): E1 done, admin.go error-branch tests added; enroll coverage 84.2%.",
+    "Fix round 2 (2026-12-04): E3, E4, E5 done (tests only); runInvite 100%."
   ]
 }

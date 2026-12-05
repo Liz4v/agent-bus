@@ -577,3 +577,60 @@ func TestTOFUPromptMentionsInvitesForRegisterAndPinNotClaim(t *testing.T) {
 		}
 	}
 }
+
+// An old broker ignores the invite field and queues the request as pending;
+// the client must report pending, never active.
+func TestRegisterWithInviteAgainstOldBrokerReportsPending(t *testing.T) {
+	var gotInvite atomic.Bool
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/register" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		gotInvite.Store(strings.Contains(string(body), "some-invite-code"))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"name":"guest","credential":"cred","status":"pending"}`)
+	}))
+	f := &fixture{t: t, url: ts.URL, pin: pin, dir: filepath.Join(t.TempDir(), "cfg"), out: &bytes.Buffer{}}
+	f.savePinned()
+	if err := f.env(true, "").Register(bg, f.url, "guest", "", "some-invite-code"); err != nil {
+		t.Fatal(err)
+	}
+	if !gotInvite.Load() {
+		t.Fatal("the invite code was not sent")
+	}
+	out := f.out.String()
+	if !strings.Contains(out, "waiting for the hostmaster's approval") || strings.Contains(out, "the account is active") {
+		t.Fatalf("output: %s", out)
+	}
+	if got := f.file(); got.Account != "guest" || got.Credential != "cred" {
+		t.Fatalf("file: %+v", got)
+	}
+}
+
+func TestRegisterWithMatchingFingerprintStillConfirmsReplacement(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: f.pin, Account: "old", Credential: "old-cred"})
+
+	err := f.env(true, "no\n").Register(bg, f.url, "alice", f.pin, "")
+	if !errors.Is(err, ErrDeclined) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(f.out.String(), "Replacing it cannot be undone") || !strings.Contains(f.out.String(), `"old"`) {
+		t.Fatalf("no replacement confirmation:\n%s", f.out)
+	}
+	if got := f.file(); got.Credential != "old-cred" {
+		t.Fatalf("credential replaced without confirmation: %+v", got)
+	}
+	if f.hits.Load() != 0 {
+		t.Fatal("a register request was sent without confirmation")
+	}
+	if err := f.env(true, "yes\n").Register(bg, f.url, "alice", f.pin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.file(); got.Account != "alice" || got.Credential == "old-cred" || got.Credential == "" {
+		t.Fatalf("not replaced after yes: %+v", got)
+	}
+}

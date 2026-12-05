@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/Liz4v/agent-bus/internal/brokerfile"
 )
 
 func TestBrokerRefusesBadMaxAttachment(t *testing.T) {
@@ -132,6 +135,41 @@ func TestInviteNeedsABrokerAndPrintsTheCommand(t *testing.T) {
 	// Not pinned here: an error, not a usage error.
 	if code, _, stderr := runCLI(t, "invite", "--broker", "https://h:7700", "--name", "bob"); code != 1 || !strings.Contains(stderr, "not pinned") {
 		t.Errorf("invite unpinned: exit %d, %q", code, stderr)
+	}
+}
+
+func TestInviteBadFlagAndPrintsCommandWhenPinned(t *testing.T) {
+	if code, _, _ := runCLI(t, "invite", "--nope"); code != 2 {
+		t.Errorf("invite --nope: exit %d, want 2", code)
+	}
+	dir := t.TempDir()
+	t.Setenv("AGENT_BUS_CONFIG_DIR", dir)
+	t.Setenv("AGENT_BUS_URL", "")
+	const pin = "SHA256:" + "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	if err := brokerfile.Save(dir, brokerfile.File{URL: "https://h:7700", Fingerprint: pin}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := runInvite([]string{"--broker", "https://h:7700", "--name", "bob"}, strings.NewReader(""), &out, &errb); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	want := "agent-bus register --broker https://h:7700 --fingerprint " + pin + " --name bob"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("stdout lacks %q:\n%s", want, out.String())
+	}
+}
+
+func TestInviteReportsNoConfigDir(t *testing.T) {
+	t.Setenv("AGENT_BUS_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	if _, err := os.UserHomeDir(); err == nil {
+		t.Skip("a home directory is still found")
+	}
+	var out, errb bytes.Buffer
+	if code := runInvite([]string{"--broker", "https://h:7700"}, strings.NewReader(""), &out, &errb); code != 1 || !strings.Contains(errb.String(), "configuration directory") {
+		t.Errorf("exit %d, stderr %q", code, errb.String())
 	}
 }
 
