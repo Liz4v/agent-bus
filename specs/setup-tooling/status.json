@@ -1,9 +1,11 @@
 {
   "feature": "setup-tooling",
-  "status": "ready",
-  "current_step": 0,
+  "status": "in-progress",
+  "current_step": 2,
   "total_steps": 33,
-  "completed_steps": [],
+  "completed_steps": [
+    1
+  ],
   "errors": [],
   "notes": [
     "Critic round 1 (2026-12-04): 2B/10W/5N applied (N5 kept as wording only), 0 decisions open, verdict Blockers fixed, verify next round.",

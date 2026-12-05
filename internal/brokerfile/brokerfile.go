@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/Liz4v/agent-bus/internal/platform"
@@ -127,6 +128,98 @@ func Load(dir, rawURL string) (File, error) {
 		return File{}, fmt.Errorf("%s is not valid: %w", path, err)
 	}
 	return f, nil
+}
+
+// Source says where a resolved broker URL came from.
+const (
+	SourceFlag    = "flag"
+	SourceEnv     = "env"
+	SourceDefault = "default"
+)
+
+// Resolved is the broker a command works with and where the choice came from.
+type Resolved struct {
+	URL    string
+	Source string
+}
+
+// NoBrokerError means no broker file exists to default to.
+type NoBrokerError struct{}
+
+func (*NoBrokerError) Error() string { return "no broker is set up on this computer" }
+
+// SeveralBrokersError means more than one broker file exists, so none can be
+// the default. URLs is sorted.
+type SeveralBrokersError struct{ URLs []string }
+
+func (e *SeveralBrokersError) Error() string {
+	return "several brokers are set up here (" + strings.Join(e.URLs, ", ") + "); say which one"
+}
+
+// List returns the normalised URLs of the broker files under dir, sorted.
+// Names starting with "." (temp files) are skipped. A missing brokers
+// directory gives no URLs and no error. A file whose url is empty or invalid,
+// or whose name isn't PathFor(url), is an error that names its path.
+func List(dir string) ([]string, error) {
+	bdir := filepath.Join(dir, "brokers")
+	entries, err := os.ReadDir(bdir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("cannot read %s: %w", bdir, err)
+	}
+	var urls []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || e.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		path := filepath.Join(bdir, name)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %s: %w", path, err)
+		}
+		var f File
+		if err := json.Unmarshal(b, &f); err != nil {
+			return nil, fmt.Errorf("%s is not valid: %w", path, err)
+		}
+		n, err := NormalizeURL(f.URL)
+		if err != nil {
+			return nil, fmt.Errorf("%s has no usable url (%v)", path, err)
+		}
+		rel, _ := PathFor(n)
+		if filepath.Base(rel) != name {
+			return nil, fmt.Errorf("%s holds the broker %s but is not named %s; rename it or remove it", path, n, filepath.Base(rel))
+		}
+		urls = append(urls, n)
+	}
+	sort.Strings(urls)
+	return urls, nil
+}
+
+// Resolve picks the broker: a non-blank flagURL, else a non-blank envURL, else
+// the only broker file under dir. Explicit URLs are returned as given
+// (trimmed), not validated. With no file the error is *NoBrokerError, with
+// several *SeveralBrokersError.
+func Resolve(dir, flagURL, envURL string) (Resolved, error) {
+	if s := strings.TrimSpace(flagURL); s != "" {
+		return Resolved{URL: s, Source: SourceFlag}, nil
+	}
+	if s := strings.TrimSpace(envURL); s != "" {
+		return Resolved{URL: s, Source: SourceEnv}, nil
+	}
+	urls, err := List(dir)
+	if err != nil {
+		return Resolved{}, err
+	}
+	switch len(urls) {
+	case 0:
+		return Resolved{}, &NoBrokerError{}
+	case 1:
+		return Resolved{URL: urls[0], Source: SourceDefault}, nil
+	}
+	return Resolved{}, &SeveralBrokersError{URLs: urls}
 }
 
 // Save writes f atomically with the directory at 0700 and the file at 0600.

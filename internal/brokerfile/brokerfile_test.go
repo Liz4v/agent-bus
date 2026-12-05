@@ -146,3 +146,99 @@ func TestCheckWritable(t *testing.T) {
 		t.Fatal("expected an error for an unwritable directory")
 	}
 }
+
+func writeBroker(t *testing.T, dir, name, body string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "brokers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "brokers", name)
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestResolvePrecedence(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, File{URL: "broker-a"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Resolve(dir, " https://flag:1 ", "https://env:2")
+	if err != nil || r.URL != "https://flag:1" || r.Source != SourceFlag {
+		t.Fatalf("flag: %+v %v", r, err)
+	}
+	r, err = Resolve(dir, "  ", "https://env:2")
+	if err != nil || r.URL != "https://env:2" || r.Source != SourceEnv {
+		t.Fatalf("env: %+v %v", r, err)
+	}
+	r, err = Resolve(dir, "", "")
+	if err != nil || r.URL != "https://broker-a:7700" || r.Source != SourceDefault {
+		t.Fatalf("default: %+v %v", r, err)
+	}
+}
+
+func TestResolveNoneAndSeveral(t *testing.T) {
+	dir := t.TempDir()
+	var nb *NoBrokerError
+	if _, err := Resolve(dir, "", ""); !errors.As(err, &nb) {
+		t.Fatalf("no brokers dir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "brokers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(dir, "", ""); !errors.As(err, &nb) {
+		t.Fatalf("empty brokers dir: %v", err)
+	}
+	// dot-files are ignored
+	writeBroker(t, dir, ".tmp-123", "garbage", 0o600)
+	if _, err := Resolve(dir, "", ""); !errors.As(err, &nb) {
+		t.Fatalf("dot-file counted: %v", err)
+	}
+	Save(dir, File{URL: "zeta"})
+	Save(dir, File{URL: "alpha"})
+	var sb *SeveralBrokersError
+	_, err := Resolve(dir, "", "")
+	if !errors.As(err, &sb) || len(sb.URLs) != 2 || sb.URLs[0] != "https://alpha:7700" || sb.URLs[1] != "https://zeta:7700" {
+		t.Fatalf("several: %v", err)
+	}
+}
+
+func TestResolveOneFileWithoutPinOrCredentialAndLooseMode(t *testing.T) {
+	dir := t.TempDir()
+	Save(dir, File{URL: "broker-a"})
+	if r, err := Resolve(dir, "", ""); err != nil || r.URL != "https://broker-a:7700" {
+		t.Fatalf("bare file: %+v %v", r, err)
+	}
+	p := filepath.Join(dir, "brokers", "broker-a_7700.json")
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Resolve(dir, "", ""); err != nil || r.URL != "https://broker-a:7700" {
+		t.Fatalf("loose file: %+v %v", r, err)
+	}
+}
+
+func TestResolveBadFilesNameThePath(t *testing.T) {
+	for name, tc := range map[string]struct{ file, body string }{
+		"empty url":   {"broker-a_7700.json", `{"url": ""}`},
+		"bad url":     {"broker-a_7700.json", `{"url": "http://broker-a"}`},
+		"bad json":    {"broker-a_7700.json", `{`},
+		"misnamed":    {"copy.json", `{"url": "https://broker-a:7700"}`},
+		"wrong named": {"other_7700.json", `{"url": "https://broker-a:7700"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := writeBroker(t, dir, tc.file, tc.body, 0o600)
+			_, err := Resolve(dir, "", "")
+			if err == nil || !strings.Contains(err.Error(), p) {
+				t.Fatalf("err = %v, want one naming %s", err, p)
+			}
+			var nb *NoBrokerError
+			var sb *SeveralBrokersError
+			if errors.As(err, &nb) || errors.As(err, &sb) {
+				t.Fatalf("wrong error type %T", err)
+			}
+		})
+	}
+}
