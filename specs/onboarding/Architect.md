@@ -66,6 +66,8 @@ There are new error codes and statuses in `internal/protocol/accounts.go`: `Code
 
 **Old clients.** Before this change, `client.Reject` passes `nil` for the output, so an old shim ignores the new 200 body. This is confirmed: `client.send` accepts any 2xx with a body and skips decoding when `out == nil` (`internal/client/client.go:165-174`). No fallback is needed.
 
+**New clients on old brokers** (critic round 2). An old broker answers `/v1/admin/reject` with 204 and no body. `client.send` lets an empty 204 through but still decodes into a non-nil `out`, which fails on an empty body, so a new shim's `admin_reject` would report a failure after the reject happened. `client.send` therefore skips decoding on 204, and `Reject` fills in `{name, rejected}` when the broker sent no body (tasks.md step 12).
+
 **Old brokers.** They don't reject unknown JSON fields (no `DisallowUnknownFields`), so on an old broker `invite` is ignored and the registration takes the old path. The client reports whatever `status` the broker returns.
 
 ## Data Model Changes
@@ -112,7 +114,8 @@ Accounts, sessions and messages are untouched.
 | `internal/broker/sweeper.go` | `Sweep` calls `store.ExpireInvites` next to `ExpirePending` |
 | `internal/broker/server_accounts.go` | `adminAuthAny`; `adminInvite` handler; `register` passes `req.Invite`; `adminReject` returns `RejectResponse`; audit `invite`, `invite_replace`, `invite_cancel` |
 | `internal/broker/server.go` | Route `POST /v1/admin/invite`; switch the five admin routes to `adminAuthAny` |
-| `internal/client/accounts.go` | `Register(ctx, name, claimCode, invite)`; `CreateInvite`; `Reject` returns `RejectResponse` |
+| `internal/client/accounts.go` | `Register(ctx, name, claimCode, invite)`; `CreateInvite`; `Reject` returns `RejectResponse` (a 204 from an old broker becomes `{name, rejected}`) |
+| `internal/client/client.go` | `send` skips JSON decoding on a 204, so a method with a non-nil `out` accepts an old broker's empty 204 |
 | `internal/shim/admin.go` | `admin_list_accounts` text lists the invites (name and expiry, never a code) and the invite limit; `admin_reject` text covers `invite_cancelled`; the description texts give limit 20 and expiry 24h; they mention that a request can arrive while the broker is full |
 | `internal/enroll/enroll.go` | `Pin(ctx, url, expectFP)`; `Register(ctx, url, name, expectFP, invite)`; `pinFlow` with an exact-match branch; the refusal text; the TOFU prompt mentions the invite; the success text for an `active` non-hostmaster account |
 | `cmd/agent-bus/main.go` | `admin` (actions `list`, `approve`, `reject`, `remove`, `max`, `invite`) and `invite` dispatch, with flags accepted before or after the positional NAME/N; `--fingerprint` (pin, register) and `--invite` (register); usage text |
@@ -141,9 +144,11 @@ Accounts, sessions and messages are untouched.
   - `internal/broker/server_accounts.go`: steps 6 and 7 (caller updates), and 9.
   - `internal/broker/server.go`: step 10.
   - `internal/shim/admin.go`: step 12 (caller update) and step 14.
+  - Signature changes reach test files in other packages (critic round 2): step 6 edits `internal/shim/{admin,session,wake}_test.go`, `internal/client/client_test.go` and `internal/e2e/e2e_test.go`; step 12 edits `internal/client/{accounts,tls}_test.go`, `internal/shim/admin_test.go` and `internal/e2e/e2e_test.go`; steps 16 and 17 edit `cmd/agent-bus/main.go` (caller update) and `internal/enroll/enroll_test.go`. Steps 15, 18, 22 and 24 come after them. These steps validate with `go vet ./...`, which compiles the tests.
+  - `internal/client/client.go`: step 12.
   - `internal/enroll/enroll.go`: step 12 (caller update), then steps 16 and 17. Do these in sequence.
-  - `internal/enroll/enroll_test.go`: step 18.
-  - `cmd/agent-bus/main.go`: step 22.
+  - `internal/enroll/enroll_test.go`: steps 16 and 17 (caller updates), then 18.
+  - `cmd/agent-bus/main.go`: steps 16 and 17 (caller updates), then 22.
 
 ## Risks & Open Questions
 

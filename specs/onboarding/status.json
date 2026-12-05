@@ -6,6 +6,7 @@
   "completed_steps": [],
   "errors": [],
   "notes": [
-    "Critic round 1 (2026-12-04): 1B/7W/8N applied (2 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round."
+    "Critic round 1 (2026-12-04): 1B/7W/8N applied (2 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round.",
+    "Critic round 2 (2026-12-04): 1B/3W/7N applied, 0 decisions open, verdict Blockers fixed, verify next round."
   ]
 }
