@@ -39,7 +39,7 @@ func TestNegotiationMismatchDeclaresOnce(t *testing.T) {
 	if n := declared(h); n != 1 {
 		t.Errorf("declarations = %d, want 1", n)
 	}
-	if !strings.Contains(h.logs.String(), "client_features=[rooms]") {
+	if !strings.Contains(h.logs.String(), `client_features="[rooms invites]"`) {
 		t.Errorf("the declared features were not logged:\n%s", h.logs.String())
 	}
 }

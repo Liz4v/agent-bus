@@ -30,7 +30,7 @@ func TestOpenSessionSameBuildAndMismatch(t *testing.T) {
 		t.Fatalf("same build: %+v %v", out, err)
 	}
 	out, err = tb.versioned(t, cred, "v0.9.0").OpenSession(bg)
-	if err != nil || out.BrokerVersion != "v1.0.0" || len(out.Features) != 1 {
+	if err != nil || out.BrokerVersion != "v1.0.0" || len(out.Features) != len(protocol.Features) {
 		t.Fatalf("mismatch: %+v %v", out, err)
 	}
 	if v := tb.versioned(t, cred, "v0.9.0").Version(); v != "v0.9.0" {
@@ -45,7 +45,7 @@ func TestDeclareFeaturesAnswerAndRefusal(t *testing.T) {
 	c := tb.versioned(t, tb.user(t, "alice"), "v0.9.0")
 	out, _ := c.OpenSession(bg)
 	fr, err := c.DeclareFeatures(bg, out.SessionToken, protocol.FeaturesRequest{Version: "v0.9.0", Features: protocol.Features})
-	if err != nil || fr.BrokerVersion != "v1.0.0" || len(fr.Features) != 1 {
+	if err != nil || fr.BrokerVersion != "v1.0.0" || len(fr.Features) != len(protocol.Features) {
 		t.Fatalf("declare: %+v %v", fr, err)
 	}
 	tb.srv.SetBuild("v1.0.0", []string{"zz"})

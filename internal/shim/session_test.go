@@ -110,7 +110,7 @@ func (tb *testBroker) claim(name string) string {
 	if err != nil {
 		tb.t.Fatal(err)
 	}
-	res, err := tb.store.Register(bg, name, code)
+	res, err := tb.store.Register(bg, name, code, "")
 	if err != nil {
 		tb.t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func (tb *testBroker) claim(name string) string {
 // user registers and approves an account and returns its credential.
 func (tb *testBroker) user(name string) string {
 	tb.t.Helper()
-	res, err := tb.store.Register(bg, name, "")
+	res, err := tb.store.Register(bg, name, "", "")
 	if err != nil {
 		tb.t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestEnsureAccountErrors(t *testing.T) {
 		}
 	}
 	// 403s for each account state.
-	pend, err := tb.store.Register(bg, "waiting", "")
+	pend, err := tb.store.Register(bg, "waiting", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

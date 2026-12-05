@@ -1,6 +1,10 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestSyncWaitCapBelowDisconnectAfter(t *testing.T) {
 	if !(SyncWaitCap < DisconnectAfter) {
@@ -83,5 +87,20 @@ func TestIsPSSingleQuote(t *testing.T) {
 		if IsPSSingleQuote(r) {
 			t.Errorf("%U is not a PowerShell single quote", r)
 		}
+	}
+}
+
+func TestRegisterRequestOmitsEmptyInvite(t *testing.T) {
+	b, err := json.Marshal(RegisterRequest{Name: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "invite") {
+		t.Fatalf("empty invite serialised: %s", b)
+	}
+	b, _ = json.Marshal(RegisterRequest{Name: "bob", Invite: "x"})
+	var back RegisterRequest
+	if err := json.Unmarshal(b, &back); err != nil || back.Invite != "x" {
+		t.Fatalf("round trip: %v %+v", err, back)
 	}
 }

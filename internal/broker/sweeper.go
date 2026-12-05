@@ -158,6 +158,9 @@ func (sw *Sweeper) Sweep(ctx context.Context) error {
 	} else if err := sw.store.PruneRetired(ctx); err != nil {
 		errs = append(errs, err)
 	}
+	if err := sw.store.ExpireInvites(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 

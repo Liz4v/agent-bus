@@ -266,6 +266,17 @@ CREATE TABLE replaced(
   at INTEGER NOT NULL);
 `
 
+// schemaV5 is migration 5 (invites): additive. An invite reserves a name for
+// one registration; only a hash of its code is stored.
+const schemaV5 = `
+CREATE TABLE invites(
+  name_key TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  code_hash BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL);
+`
+
 // OpenStore opens (and migrates) the database at path. now may be nil.
 func OpenStore(path string, notify *Notify, now Clock) (*Store, error) {
 	if now == nil {
@@ -308,7 +319,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	if v >= 4 {
+	if v >= 5 {
 		return nil
 	}
 	if v < 2 {
@@ -321,10 +332,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 3: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, schemaV4); err != nil {
-		return fmt.Errorf("migration 4: %w", err)
+	if v < 4 {
+		if _, err := tx.ExecContext(ctx, schemaV4); err != nil {
+			return fmt.Errorf("migration 4: %w", err)
+		}
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 4"); err != nil {
+	if _, err := tx.ExecContext(ctx, schemaV5); err != nil {
+		return fmt.Errorf("migration 5: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return tx.Commit()

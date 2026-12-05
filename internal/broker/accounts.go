@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -19,7 +20,7 @@ var (
 	// ErrRegistrationRefused is the one refusal /v1/register returns (M7). It
 	// never says why; the real reason goes to the log.
 	ErrRegistrationRefused = newErr(http.StatusForbidden, protocol.CodeRegistrationRefused,
-		"registration refused: the name may be taken or the broker may be full; try another name or ask the hostmaster")
+		"registration refused: the name may be taken or reserved, or the broker may not accept registrations right now; try another name or ask the hostmaster")
 	ErrBadCredential = newErr(http.StatusUnauthorized, protocol.CodeUnauthorized, "unknown credential")
 	ErrForbidden     = newErr(http.StatusForbidden, protocol.CodeForbidden, "this action is for the hostmaster only")
 	ErrNoSuchAccount = newErr(http.StatusNotFound, protocol.CodeNoSuchAccount, "no pending or active account with that name")
@@ -68,10 +69,14 @@ func loggableName(name string) []any {
 	return []any{"name_len", len(name)}
 }
 
-// Register creates an account. Without claimCode it creates a pending account
-// (M7); with a live claim code it creates the hostmaster, replacing the old
-// one in recover mode (M4, M6). Every refusal is ErrRegistrationRefused.
-func (s *Store) Register(ctx context.Context, name, claimCode string) (RegisterResult, error) {
+// Register creates an account. Without claimCode or invite it creates a
+// pending account (M7), even when the active cap is full (approval re-checks
+// the cap). With the live invite for the name it consumes the invite and
+// creates an active account, or a pending one when the cap is full. With a
+// live claim code it creates the hostmaster, replacing the old one in recover
+// mode (M4, M6). A name with an outstanding invite is reserved: only the
+// invite registers it. Every refusal is ErrRegistrationRefused.
+func (s *Store) Register(ctx context.Context, name, claimCode, invite string) (RegisterResult, error) {
 	var res RegisterResult
 	if claimCode != "" {
 		s.claims.mu.Lock()
@@ -86,10 +91,18 @@ func (s *Store) Register(ctx context.Context, name, claimCode string) (RegisterR
 	}
 	var replaced string
 	claimMode := ""
+	viaInvite := false
 	err := s.update(ctx, func(tx *Tx) error {
 		res = RegisterResult{}
 		replaced = ""
 		claimMode = ""
+		viaInvite = false
+		// A claim never carries an invite: clearing it here makes a claim on a
+		// reserved name always refused as reserved, even with that name's code.
+		inv := invite
+		if claimCode != "" {
+			inv = ""
+		}
 		// 1. lazy expiry, so counts are exact.
 		if err := tx.expirePending(); err != nil {
 			return err
@@ -134,6 +147,17 @@ func (s *Store) Register(ctx context.Context, name, claimCode string) (RegisterR
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		// 4b. a name with an outstanding invite is reserved for it.
+		_, inviteHash, hasInvite, err := tx.inviteFor(key)
+		if err != nil {
+			return err
+		}
+		if hasInvite && inv == "" {
+			return refuse("name reserved by an invite")
+		}
+		if inv != "" && (!hasInvite || !bytes.Equal(secret.Hash(inv), inviteHash)) {
+			return refuse("bad invite")
+		}
 		cred := secret.NewToken()
 		if claimMode != "" {
 			// A claim never adds to the active count beyond the one hostmaster.
@@ -145,26 +169,41 @@ func (s *Store) Register(ctx context.Context, name, claimCode string) (RegisterR
 			res.Credential, res.Name, res.Status, res.Hostmaster = cred, name, protocol.AccountActive, true
 			return nil
 		}
-		// 5. pending limit.
-		var pending, active int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE status = 'pending'").Scan(&pending); err != nil {
-			return err
+		var active int
+		if inv != "" {
+			// 5. an invite is single use. It has its own limit, so the pending
+			// limit does not apply; at the cap the account waits as pending.
+			if err := tx.deleteInvite(key); err != nil {
+				return err
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE status = 'active'").Scan(&active); err != nil {
+				return err
+			}
+			max, err := maxAccounts(ctx, tx)
+			if err != nil {
+				return err
+			}
+			viaInvite = true
+			if active < max {
+				if _, err := tx.ExecContext(ctx,
+					"INSERT INTO accounts(name, name_key, cred_hash, status, is_hostmaster, created_at, decided_at) VALUES(?,?,?,'active',0,?,?)",
+					name, key, secret.Hash(cred), tx.now, tx.now); err != nil {
+					return err
+				}
+				res.Credential, res.Name, res.Status = cred, name, protocol.AccountActive
+				return nil
+			}
+		} else {
+			// 5. pending limit. The active cap is checked at approval, not here.
+			var pending int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE status = 'pending'").Scan(&pending); err != nil {
+				return err
+			}
+			if pending >= protocol.PendingLimit {
+				return refuse("too many pending registrations")
+			}
 		}
-		if pending >= protocol.PendingLimit {
-			return refuse("too many pending registrations")
-		}
-		// 6. active cap.
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM accounts WHERE status = 'active'").Scan(&active); err != nil {
-			return err
-		}
-		max, err := maxAccounts(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if active >= max {
-			return refuse("active account limit reached")
-		}
-		// 7. insert and notify subscribed hostmaster sessions.
+		// 6. insert and notify subscribed hostmaster sessions.
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO accounts(name, name_key, cred_hash, status, is_hostmaster, created_at) VALUES(?,?,?,'pending',0,?)",
 			name, key, secret.Hash(cred), tx.now); err != nil {
@@ -183,6 +222,8 @@ func (s *Store) Register(ctx context.Context, name, claimCode string) (RegisterR
 		} else {
 			s.log.Info("hostmaster claimed", "action", "claim", "account", res.Name)
 		}
+	} else if viaInvite {
+		s.log.Info("registration via invite", "action", "register", "account", res.Name, "status", res.Status)
 	} else {
 		s.log.Info("registration pending", "action", "register", "account", res.Name)
 	}
@@ -379,7 +420,8 @@ func (s *Store) SessionIdentity(ctx context.Context, session int64) (name string
 
 // ListAccounts returns the live accounts and the limits.
 func (s *Store) ListAccounts(ctx context.Context) (protocol.ListAccountsResponse, error) {
-	resp := protocol.ListAccountsResponse{Accounts: []protocol.AccountInfo{}, PendingLimit: protocol.PendingLimit}
+	resp := protocol.ListAccountsResponse{Accounts: []protocol.AccountInfo{}, Invites: []protocol.InviteInfo{},
+		PendingLimit: protocol.PendingLimit, InviteLimit: protocol.InviteLimit}
 	err := s.update(ctx, func(tx *Tx) error {
 		resp.Accounts, resp.Active, resp.Pending = []protocol.AccountInfo{}, 0, 0
 		if err := tx.expirePending(); err != nil {
@@ -412,6 +454,10 @@ func (s *Store) ListAccounts(ctx context.Context) (protocol.ListAccountsResponse
 			return err
 		}
 		resp.MaxAccounts, err = maxAccounts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		resp.Invites, err = tx.listInvites()
 		return err
 	})
 	return resp, err
@@ -465,28 +511,44 @@ func (s *Store) Approve(ctx context.Context, name string) (string, error) {
 	return canonical, err
 }
 
-// Reject retires one pending account as rejected.
-func (s *Store) Reject(ctx context.Context, name string) (string, error) {
+// Reject retires one pending account as rejected. When no account has that
+// name it cancels the outstanding invite for it instead; status says which.
+func (s *Store) Reject(ctx context.Context, name string) (canonical, status string, err error) {
 	if err := s.ExpirePending(ctx); err != nil {
-		return "", err
+		return "", "", err
 	}
-	var canonical string
-	err := s.update(ctx, func(tx *Tx) error {
+	err = s.update(ctx, func(tx *Tx) error {
+		status = protocol.AccountRejected
 		if err := tx.expirePending(); err != nil {
 			return err
 		}
-		id, n, status, _, err := tx.accountByName(name)
+		id, n, st, _, err := tx.accountByName(name)
+		if errors.Is(err, ErrNoSuchAccount) {
+			key := protocol.NameKey(name)
+			inv, _, ok, ierr := tx.inviteFor(key)
+			if ierr != nil {
+				return ierr
+			}
+			if !ok {
+				return err
+			}
+			canonical, status = inv, protocol.InviteCancelled
+			return tx.deleteInvite(key)
+		}
 		if err != nil {
 			return err
 		}
 		canonical = n
-		if status != protocol.AccountPending {
+		if st != protocol.AccountPending {
 			return errWrongState("account " + strconv.Quote(n) + " is not pending")
 		}
 		_, err = tx.deleteAccount(id, protocol.AccountRejected)
 		return err
 	})
-	return canonical, err
+	if err != nil {
+		return "", "", err
+	}
+	return canonical, status, nil
 }
 
 // Remove deletes one active, non-hostmaster account and all its sessions. It

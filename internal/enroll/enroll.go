@@ -1,5 +1,6 @@
 // Package enroll implements the human-only setup commands: pin, unpin,
-// register and claim, plus the read-only status (multi-user M15). The
+// register and claim, the hostmaster's terminal commands admin and invite, plus
+// the read-only status (multi-user M15). The
 // interactive ones refuse to run unless stdin is a terminal and require typed
 // confirmation, so an agent using a non-interactive shell cannot complete them
 // by accident. All I/O is injected so the flows can be tested.
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
 	"github.com/Liz4v/agent-bus/internal/client"
+	"github.com/Liz4v/agent-bus/internal/identity"
 	"github.com/Liz4v/agent-bus/internal/protocol"
 	"github.com/mattn/go-isatty"
 )
@@ -133,18 +135,44 @@ func (e *Env) load(url string) (brokerfile.File, error) {
 	return f, nil
 }
 
-// pinFlow makes sure f has a pin, probing the broker and asking the human to
-// confirm the fingerprint on first contact (TOFU). It saves nothing itself.
-func (e *Env) pinFlow(ctx context.Context, f *brokerfile.File) error {
-	if f.Fingerprint != "" {
+// pinFlow makes sure f has a pin. Without expect it probes the broker and asks
+// the human to confirm the fingerprint on first contact (TOFU). With expect
+// (the fingerprint from the hostmaster's invite command) it pins only on an
+// exact match and asks nothing. It saves nothing itself. inviteHint adds the
+// "ask for an invite command" line to the TOFU prompt (register and pin, not
+// claim: the person claiming is the hostmaster).
+func (e *Env) pinFlow(ctx context.Context, f *brokerfile.File, expect string, inviteHint bool) error {
+	if expect != "" {
+		if !identity.ValidFingerprint(expect) {
+			return fmt.Errorf("%q is not a valid fingerprint: expected %sXXXX... as printed by `agent-bus broker fingerprint` or in the invite command", expect, identity.FingerprintPrefix)
+		}
+		if f.Fingerprint != "" {
+			if f.Fingerprint == expect {
+				return nil
+			}
+			return fmt.Errorf("%s is already pinned to %s, but the invite says %s; nothing was changed. If the broker's key really changed, run `agent-bus unpin --broker %s` and try again; otherwise ask the hostmaster", f.URL, f.Fingerprint, expect, f.URL)
+		}
+	} else if f.Fingerprint != "" {
 		return nil
 	}
 	fp, err := e.probe(ctx, f.URL)
 	if err != nil {
 		return err
 	}
+	if expect != "" {
+		if fp != expect {
+			return fmt.Errorf("the broker at %s shows the key fingerprint %s, but the invite says %s; nothing was saved. The broker may be impersonated or the invite outdated: ask the hostmaster", f.URL, fp, expect)
+		}
+		f.Fingerprint = fp
+		e.printf("Fingerprint matches the invite.\n")
+		return nil
+	}
 	e.printf("First contact with the broker at %s.\nIts key fingerprint is:\n\n    %s\n\n", f.URL, fp)
-	e.printf("Compare it with the output of `sudo agent-bus broker fingerprint` on the broker host.\nIf it does not match, answer anything but yes.\n")
+	e.printf("Compare it with the output of `sudo agent-bus broker fingerprint` on the broker host.\n")
+	if inviteHint {
+		e.printf("Or ask the hostmaster for an invite command: it carries the fingerprint and checks it for you.\n")
+	}
+	e.printf("If it does not match, answer anything but yes.\n")
 	ok, err := e.confirm("Trust this broker?")
 	if err != nil {
 		return err
@@ -156,10 +184,14 @@ func (e *Env) pinFlow(ctx context.Context, f *brokerfile.File) error {
 	return nil
 }
 
-// Pin pins the broker's fingerprint after the human confirms it.
-func (e *Env) Pin(ctx context.Context, rawURL string) error {
+// Pin pins the broker's fingerprint after the human confirms it, or, with
+// expect set, only on an exact match with no prompt.
+func (e *Env) Pin(ctx context.Context, rawURL, expect string) error {
 	if err := e.requireTTY("pin"); err != nil {
 		return err
+	}
+	if expect != "" && !identity.ValidFingerprint(expect) {
+		return fmt.Errorf("%q is not a valid fingerprint: expected %sXXXX... as printed by `agent-bus broker fingerprint` or in the invite command", expect, identity.FingerprintPrefix)
 	}
 	url, err := brokerfile.NormalizeURL(rawURL)
 	if err != nil {
@@ -170,6 +202,9 @@ func (e *Env) Pin(ctx context.Context, rawURL string) error {
 		return err
 	}
 	if f.Fingerprint != "" {
+		if expect != "" && f.Fingerprint != expect {
+			return fmt.Errorf("%s is already pinned to %s, but the given fingerprint is %s; nothing was changed. If the broker's key really changed, run `agent-bus unpin --broker %s` first; otherwise ask the hostmaster", url, f.Fingerprint, expect, url)
+		}
 		fp, err := e.probe(ctx, url)
 		if err != nil {
 			return err
@@ -183,7 +218,7 @@ func (e *Env) Pin(ctx context.Context, rawURL string) error {
 	if err := brokerfile.CheckWritable(e.ConfigDir, url); err != nil {
 		return err
 	}
-	if err := e.pinFlow(ctx, &f); err != nil {
+	if err := e.pinFlow(ctx, &f, expect, true); err != nil {
 		return err
 	}
 	if err := brokerfile.Save(e.ConfigDir, f); err != nil {
@@ -226,23 +261,28 @@ func (e *Env) Unpin(ctx context.Context, rawURL string) error {
 	return nil
 }
 
-// Register asks the broker for a normal account called name.
-func (e *Env) Register(ctx context.Context, rawURL, name string) error {
-	return e.register(ctx, "register", rawURL, name, false)
+// Register asks the broker for a normal account called name. expect is an
+// optional fingerprint to pin on an exact match (from the hostmaster's invite
+// command); invite is the optional invite code for name.
+func (e *Env) Register(ctx context.Context, rawURL, name, expect, invite string) error {
+	return e.register(ctx, "register", rawURL, name, expect, invite, false)
 }
 
 // Claim claims (or recovers) the hostmaster account. The claim code is read
 // from a prompt, never from a flag or the environment.
 func (e *Env) Claim(ctx context.Context, rawURL, name string) error {
-	return e.register(ctx, "claim", rawURL, name, true)
+	return e.register(ctx, "claim", rawURL, name, "", "", true)
 }
 
-func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode bool) error {
+func (e *Env) register(ctx context.Context, cmd, rawURL, name, expect, invite string, withCode bool) error {
 	if err := e.requireTTY(cmd); err != nil {
 		return err
 	}
 	if !protocol.ValidName(name) {
 		return fmt.Errorf("%q is not a valid account name: use 1 to 64 letters, digits, '.', '_' or '-'", name)
+	}
+	if expect != "" && !identity.ValidFingerprint(expect) {
+		return fmt.Errorf("%q is not a valid fingerprint: expected %sXXXX... as printed by `agent-bus broker fingerprint` or in the invite command", expect, identity.FingerprintPrefix)
 	}
 	url, err := brokerfile.NormalizeURL(rawURL)
 	if err != nil {
@@ -270,7 +310,7 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode b
 			return ErrDeclined
 		}
 	}
-	if err := e.pinFlow(ctx, &f); err != nil {
+	if err := e.pinFlow(ctx, &f, expect, !withCode); err != nil {
 		return err
 	}
 	code := ""
@@ -286,11 +326,11 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode b
 	if err != nil {
 		return err
 	}
-	res, err := c.Register(ctx, name, code)
+	res, err := c.Register(ctx, name, code, invite)
 	if err != nil {
 		var ae *client.APIError
 		if errors.As(err, &ae) && ae.Code == protocol.CodeRegistrationRefused {
-			return errors.New("refused: the name may be taken or the broker may be full; try another name or ask the hostmaster")
+			return errors.New("refused: the name may be taken or reserved, the invite may be wrong, used or expired, or the broker may not accept registrations right now; try another name or ask the hostmaster")
 		}
 		var pe *client.PinError
 		if errors.As(err, &pe) {
@@ -307,8 +347,13 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name string, withCode b
 		e.printf("You are the hostmaster of %s as %q. The admin tools appear after you restart Claude Code or Hermes.\n", url, res.Name)
 	case res.Status == protocol.AccountPending:
 		e.printf("Registered %q on %s. It is waiting for the hostmaster's approval; check with `agent-bus status --broker %s`, then restart your Claude Code or Hermes session.\n", res.Name, url, url)
+		if invite != "" {
+			// A pending result can't tell a full broker from one that
+			// ignored the invite (no invites feature), so name both.
+			e.printf("The invite did not activate the account: the broker is at its account limit, or it is too old to know invites. Either way the hostmaster can approve the request.\n")
+		}
 	default:
-		e.printf("Registered %q on %s. Restart your Claude Code or Hermes session.\n", res.Name, url)
+		e.printf("Registered %q on %s; the account is active. Restart your Claude Code or Hermes session.\n", res.Name, url)
 	}
 	return nil
 }

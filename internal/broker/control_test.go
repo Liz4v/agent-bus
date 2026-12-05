@@ -55,10 +55,10 @@ func TestControlRecoverModesAndSingleUse(t *testing.T) {
 	if err != nil || r.Mode != protocol.ClaimModeClaim || !claimFormat.MatchString(r.ClaimCode) {
 		t.Fatalf("unclaimed: %+v %v", r, err)
 	}
-	if _, err := s.Register(bg, "boss", r.ClaimCode); err != nil {
+	if _, err := s.Register(bg, "boss", r.ClaimCode, ""); err != nil {
 		t.Fatalf("the issued code does not work: %v", err)
 	}
-	if _, err := s.Register(bg, "again", r.ClaimCode); err != ErrRegistrationRefused {
+	if _, err := s.Register(bg, "again", r.ClaimCode, ""); err != ErrRegistrationRefused {
 		t.Fatalf("code reuse: %v", err)
 	}
 
@@ -69,7 +69,7 @@ func TestControlRecoverModesAndSingleUse(t *testing.T) {
 	if strings.Contains(logs.String(), r.ClaimCode) || strings.Contains(logs.String(), strings.ReplaceAll(r.ClaimCode, "-", "")) {
 		t.Fatal("the recovery code was logged")
 	}
-	res, err := s.Register(bg, "boss2", r.ClaimCode)
+	res, err := s.Register(bg, "boss2", r.ClaimCode, "")
 	if err != nil || !res.Hostmaster {
 		t.Fatalf("recover: %+v %v", res, err)
 	}

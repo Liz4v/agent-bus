@@ -653,7 +653,7 @@ func TestAnnounceClaimOnlyWhenUnclaimed(t *testing.T) {
 	if strings.Count(logs.String(), "claim_code=") != 1 || !strings.Contains(logs.String(), "level=WARN") {
 		t.Fatalf("log: %s", logs.String())
 	}
-	if _, err := s.Register(bg, "boss", code); err != nil {
+	if _, err := s.Register(bg, "boss", code, ""); err != nil {
 		t.Fatalf("the logged code does not work: %v", err)
 	}
 	// Claimed: a start issues and logs nothing.

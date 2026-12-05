@@ -170,7 +170,9 @@ func (c *Client) send(ctx context.Context, feature, token, method, path string, 
 		// means the request ended without an answer: never report success.
 		return fmt.Errorf("broker %s: empty response (status %d)", c.base, resp.StatusCode)
 	}
-	if out != nil {
+	// A 204 has no body: a caller that expects one (Reject against an old
+	// broker) fills in its own default.
+	if out != nil && resp.StatusCode != http.StatusNoContent {
 		if err := json.Unmarshal(data, out); err != nil {
 			return fmt.Errorf("broker %s: bad response: %w", c.base, err)
 		}

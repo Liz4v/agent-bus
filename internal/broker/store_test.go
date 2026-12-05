@@ -118,7 +118,7 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	defer s.Close()
 	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 4 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 5 {
 		t.Fatalf("user_version = %d, %v", v, err)
 	}
 	var n int
@@ -574,8 +574,8 @@ func TestMigrationV1ToCurrentDropsDataAndSetsVersion(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
-		t.Fatalf("user_version = %d, want 4", v)
+	if v != 5 {
+		t.Fatalf("user_version = %d, want 5", v)
 	}
 	for _, tbl := range []string{"sessions", "inbox", "partners", "departed", "accounts", "retired", "settings"} {
 		var n int
@@ -745,8 +745,8 @@ func TestMigrationV2ToV3KeepsAccountsAndDropsChannelData(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
-		t.Fatalf("user_version = %d, want 4", v)
+	if v != 5 {
+		t.Fatalf("user_version = %d, want 5", v)
 	}
 	counts := map[string]int{"accounts": 2, "retired": 1, "settings": 1, "sessions": 0, "inbox": 0, "partners": 0, "departed": 0}
 	for tbl, want := range counts {
@@ -788,8 +788,8 @@ func TestMigrationFreshDatabaseIsV3(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
-		t.Fatalf("user_version = %d, want 4", v)
+	if v != 5 {
+		t.Fatalf("user_version = %d, want 5", v)
 	}
 	for _, tbl := range []string{"accounts", "retired", "settings", "sessions", "partners", "departed", "inbox"} {
 		if _, err := s.db.Exec("SELECT 1 FROM " + tbl); err != nil {
@@ -842,5 +842,50 @@ func TestFailedV3MigrationRollsBackFully(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT COUNT(*) FROM inbox").Scan(&n); err != nil || n != 1 {
 		t.Fatalf("inbox not restored: %d, %v", n, err)
+	}
+}
+
+func TestMigrationV4ToV5KeepsDataAndAddsInvites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.db")
+	s, err := OpenStore(path, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES('keep', 'me')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"DROP TABLE invites", "PRAGMA user_version = 4"} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	s, err = OpenStore(path, nil, nil)
+	if err != nil {
+		t.Fatalf("migrating v4 to v5: %v", err)
+	}
+	var v int
+	s.db.QueryRow("PRAGMA user_version").Scan(&v)
+	if v != 5 {
+		t.Fatalf("user_version = %d, want 5", v)
+	}
+	var val string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'keep'`).Scan(&val); err != nil || val != "me" {
+		t.Fatalf("data lost: %q %v", val, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO invites(name_key, name, code_hash, created_at, expires_at) VALUES('a','A',x'01',1,2)`); err != nil {
+		t.Fatalf("invites table: %v", err)
+	}
+	s.Close()
+	// Reopening a v5 database is a no-op that keeps the rows.
+	s, err = OpenStore(path, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	s.db.QueryRow("SELECT COUNT(*) FROM invites").Scan(&n)
+	if n != 1 {
+		t.Fatalf("invites after reopen = %d", n)
 	}
 }

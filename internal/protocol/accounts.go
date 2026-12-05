@@ -10,8 +10,10 @@ import (
 const (
 	DefaultMaxAccounts = 5
 	MaxAccountsCeiling = 1000
-	PendingLimit       = 5
-	PendingExpiry      = 2 * time.Hour
+	PendingLimit       = 20
+	PendingExpiry      = 24 * time.Hour
+	InviteLimit        = 20
+	InviteExpiry       = 24 * time.Hour
 	RetiredKeep        = 7 * 24 * time.Hour
 )
 
@@ -23,6 +25,9 @@ const (
 	AccountRejected = "rejected"
 	AccountExpired  = "expired"
 	AccountRemoved  = "removed"
+	// InviteCancelled is the outcome of a reject that cancelled an invite
+	// (no account had that name).
+	InviteCancelled = "invite_cancelled"
 )
 
 // Account-related error codes.
@@ -39,6 +44,8 @@ const (
 	CodeForbidden       = "forbidden"
 	CodeWrongState      = "wrong_state"
 	CodeNoSuchAccount   = "no_such_account"
+	// CodeInviteLimit is returned by invite creation at InviteLimit.
+	CodeInviteLimit = "invite_limit"
 )
 
 // NamePattern is the pattern account names and session names must match.
@@ -65,10 +72,12 @@ func ReservedName(s string) bool {
 }
 
 // POST /v1/register. ClaimCode is set only by the human claiming or
-// recovering the hostmaster account.
+// recovering the hostmaster account. Invite is the code of a hostmaster
+// invite for Name.
 type RegisterRequest struct {
 	Name      string `json:"name"`
 	ClaimCode string `json:"claim_code,omitempty"`
+	Invite    string `json:"invite,omitempty"`
 }
 type RegisterResponse struct {
 	Credential string `json:"credential"`
@@ -103,6 +112,32 @@ type ListAccountsResponse struct {
 	Active       int           `json:"active"`
 	Pending      int           `json:"pending"`
 	PendingLimit int           `json:"pending_limit"`
+	// Invites lists the outstanding invites (never their codes); the broker
+	// always sends a non-nil slice.
+	Invites     []InviteInfo `json:"invites"`
+	InviteLimit int          `json:"invite_limit"`
+}
+
+// InviteInfo is one outstanding invite. Times are Unix seconds.
+type InviteInfo struct {
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+// POST /v1/admin/invite. The code is returned once; the broker keeps a hash.
+type InviteRequest = AdminNameRequest
+type InviteResponse struct {
+	Name      string `json:"name"`
+	Code      string `json:"code"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+// POST /v1/admin/reject answers with status AccountRejected or
+// InviteCancelled.
+type RejectResponse struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 // POST /v1/admin/approve, /reject and /remove name exactly one account.
