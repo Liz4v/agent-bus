@@ -6,6 +6,7 @@
 > Human verification H2–H3 is listed in Architect.md and isn't a coder step.
 > Revision 1 (2026-12-04): Unix-only plugin; the Windows launcher, the grandparent index and the `ParentPID` move are dropped. Steps renumbered (33).
 > Critic round 1 (2026-12-04): Steps 1, 3, 5, 11, 12, 14, 17, 18, 19, 20, 22, 24, 29 and 30 amended (see CriticReview.md). Still 33 steps.
+> Critic round 3 (2026-12-04): Steps 5, 15 and 18 amended (see CriticReview.md). Still 33 steps.
 > Critic round 2 (2026-12-04): Steps 5, 11, 12, 14, 15, 16, 17, 20, 22, 24, 28 and 30 amended (see CriticReview.md). Still 33 steps.
 
 ### Layer: Foundations
@@ -25,7 +26,7 @@
 - [ ] Step 5: `cmd/agent-bus/main.go`: the flag defaults become `""`. Resolve through `brokerfile.Resolve` for `status` (split out of the trust-command path), `admin`, `invite` and `shim`, the shim using `ResolveSetupError`. Print the stderr note on a default (D1). Leave `pin`, `unpin`, `register` and `claim` unchanged.
   - Tests in `main_test.go`: `status` and `invite` with one broker file and no flag; none and several give exit 2 with the messages; `register` without `--broker` still refuses; `AGENT_BUS_URL` still works.
   - Update the existing assertions that expect "no broker URL" where a default now applies: `TestAdminUsageErrorsExit2` ("no broker" case: still exit 2, now the no-broker-file message) and `TestInviteNeedsABrokerAndPrintsTheCommand`.
-  - `runCLI` also sets `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR` and `HOME` (`USERPROFILE` on Windows) to temp dirs, and `PATH` to an empty temp dir (critic round 2: doctor looks up `claude` and `agent-bus` on PATH and would otherwise run the developer's real `claude --version` and installed binary), so no test reads the developer's real Claude Code config or runs their `claude` CLI. The Nix build runs these tests in its sandbox, so none may need the network or `claude`.
+  - `runCLI` also sets `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_CACHE_DIR` and `HOME` (`USERPROFILE` on Windows) to temp dirs, clears `CLAUDECODE` (critic round 3: the suite is often run from Claude Code's Bash tool), and sets `PATH` to an empty temp dir (critic round 2: doctor looks up `claude` and `agent-bus` on PATH and would otherwise run the developer's real `claude --version` and installed binary), so no test reads the developer's real Claude Code config or runs their `claude` CLI. The Nix build runs these tests in its sandbox, so none may need the network or `claude`.
   - Depends on Step 3 (`ResolveSetupError`).
 - [ ] Step 6: `cmd/agent-bus/main.go`: rewrite the usage text. Mark which commands default to the single broker file, and add `doctor`, `setup [--remove]` and `install-skills [--hostmaster]`, with `setup` marked "(human only, needs a terminal)".
   - Update `TestUsage…` to assert these.
@@ -73,7 +74,8 @@
 
 ### Layer: Doctor (`internal/doctor`)
 
-- [ ] Step 15: `doctor.go` and `checks.go`: `Env` (I/O, dirs, cwd, GOOS, version, executable, LookPath, the version runner, the client factory, the launcher runner), the `Check{Area, Level, Msg, Fix}` model, the printer and summary, `Run(ctx, flagURL, envURL) int`. Add the binary, broker resolution and broker file checks (D15). Resolution falls back to the Claude Code settings `env.AGENT_BUS_URL` (via `claudecfg.SettingsEnv`) before the broker files (D15, critic round 2 W1).
+- [ ] Step 15: `doctor.go` and `checks.go`: `Env` (I/O, dirs, cwd, GOOS, version, executable, LookPath, the version runner, the client factory, the launcher runner, and `Getenv` plus `RuntimeDir`/`TempDir` for `CLAUDECODE`, `XDG_RUNTIME_DIR` and `TMPDIR`; no direct `os.Getenv` in `internal/doctor`, D15, critic round 3 W1), the `Check{Area, Level, Msg, Fix}` model, the printer and summary, `Run(ctx, flagURL, envURL) int`. Add the binary, broker resolution and broker file checks (D15). Resolution falls back to the Claude Code settings `env.AGENT_BUS_URL` (via `claudecfg.SettingsEnv`) before the broker files (D15, critic round 2 W1).
+  - Every doctor test sets `CLAUDECODE` explicitly through the Env (empty unless the case is about it), so the suite passes when run from Claude Code's Bash tool.
   - Tests for each OK, WARN and FAIL row of those areas, including two broker files with `AGENT_BUS_URL` in the user settings `env` (OK, source named) and the process env beating the settings env. No credential is ever printed: a test greps the output for the fixture credential.
 - [ ] Step 16: `live.go` and the wake check: the live check through `client.New` and `AccountStatus` (states, 401, pin mismatch, unreachable with the `CLAUDECODE` sandbox hint, a version compare through `protocol.SameBuild`), and the wake check through `shim.CheckWakeDir`. Doctor writes nothing.
   - A version compare happens only when the answer carries `broker_version` (active accounts); pending shows no compare, an active account without a version is a WARN (D15).
@@ -85,7 +87,7 @@
 ### Layer: Commands (`install-skills`, `doctor`, `setup`)
 
 - [ ] Step 18: `cmd/agent-bus/main.go`: the `doctor [--broker URL]` command wired to `doctor.Run`, with exit codes 0, 1 and 2.
-  - Test in `main_test.go` (through `runCLI`, so the Claude config is a temp dir): one broker file and an unreachable URL give exit 1 with a FAIL live line, and no terminal is needed.
+  - Test in `main_test.go` (through `runCLI`, so the Claude config is a temp dir): one broker file and an unreachable URL give exit 1 with a FAIL live line, and no terminal is needed. The unreachable URL is a closed loopback port (for example a listener opened and closed by the test), never a DNS name, so the test needs no network (Nix sandbox).
 - [ ] Step 19: `cmd/agent-bus/main.go`: the `install-skills [--hostmaster]` command, using `skills` and `claudecfg.InstallSkill`, one line per skill.
   - Test: writes into `CLAUDE_CONFIG_DIR`, a second run rewrites, a developer symlink is left alone with exit 0 (the symlink case skips where symlinks can't be made, as on Windows without developer mode).
 - [ ] Step 20: `internal/enroll/setup.go`: `Setup` (D16). Cover the TTY gate, resolution, the refusals that name the next command, a pending account passing, the plan text, the plugin-clash prompt, the confirm, and the apply order skills → hook → MCP with `PartialError`. The settings and `.claude.json` paths and the CLI runner come through the Env, from new fields.

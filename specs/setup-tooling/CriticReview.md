@@ -2,6 +2,47 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 3 — 2026-12-04
+
+**Summary:** Round 2's fixes hold across Architect.md and tasks.md: the `installed_plugins.json` v2 array layout (D13, Steps 11 and 20), doctor's broker lookup flag → process env → settings `env` → default (D15, Steps 11 and 15), the sandbox `TMPDIR` downgrade (D15, Step 16), `runCLI`'s PATH isolation (Step 5), the JSON-free manual `claude mcp add … -- <exe> shim --broker <url>` (D9, Steps 14 and 20), the step dependencies 3→5 and 20–21→22 (Architect dependencies, Steps 5 and 22), and no version compare for pending accounts (D15, Step 16). Symbols the plan builds on were re-checked in the code: `brokerfile.PathFor`/`Load`/`File.Hostmaster`, `shim.WakeOptions`/`WakeDir`/`CheckSocketDir`, `protocol.SameBuild`, `protocol.AccountResponse.BrokerVersion` (active only), `client.AccountStatus`, `enroll.Env`/`requireTTY`/`confirm`, the `runCLI` helper and the two `main_test.go` assertions Step 5 updates, `tools/release`'s checks 1–4, and the justfile's version formula (a clean CI checkout gives `vX.Y.Z`, `dist/` is ignored). One gap was the one the dispatch asked about: Analyst.md and Delta.md still gave doctor the plain flag → env → default precedence. The other was new: doctor read `CLAUDECODE` from the process, so its tests would change outcome when run from Claude Code's Bash tool, which is how this repo is usually tested. No blockers. Lenses with nothing found: Data integrity (no DB change), Security (no new path; doctor still prints no secret), Scope (the Analyst note records a refinement round 2 already made; nothing new is added), Parallelisation safety (the edits stay in steps that already own those files).
+
+### Carried over from Round 2
+none (round 2 left no decisions)
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| — | — | none | — |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Testing | Doctor's `Env` (Step 15) injected dirs, runners and LookPath but not the environment. The W2 wake downgrade and the sandbox hint key on `CLAUDECODE`, and the wake dir on `XDG_RUNTIME_DIR`/`TMPDIR`. Claude Code sets `CLAUDECODE=1` in its Bash tool, and this repo's tests are routinely run from there, so Step 16's "over-long `TMPDIR` path FAILs" would see a WARN and fail. Step 18's `runCLI` test inherits the same variable. | D15 ("The environment is injected"): `Getenv` plus `RuntimeDir`/`TempDir` in the Env, no direct `os.Getenv` in `internal/doctor`, empty means unset. Step 15 (Env fields; every test sets `CLAUDECODE` explicitly). Step 5 (`runCLI` clears `CLAUDECODE`). |
+| W2 | Cross-file consistency | Round 2's W1 gave doctor a fourth broker source (the Claude Code settings `env`), but Analyst.md's precedence rule ("`--broker`, then `AGENT_BUS_URL`, then the default", applied to doctor too), its "second broker" edge case and Delta.md's MODIFIED entry still described three. An evaluator checking doctor against Analyst.md would flag the settings lookup as a deviation. | Analyst.md: a "Doctor only" bullet under Default broker, and the edge case names the settings `env` route. Delta.md: the broker-resolution entry notes it. Recorded as a refinement, not a decision: it changes no command's resolution, only what doctor reports, and round 2 already explained why it doesn't touch Liz's default-broker rule. |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Cross-file consistency | D15's Live row listed `pending` in both the OK and the WARN column. The Analyst edge case and Step 16 treat it as "wait for the hostmaster's approval". | D15: pending is WARN only, with the no-version-compare reason. |
+| N2 | Testing | Step 18's "unreachable URL" didn't say how. A DNS name would need the network, which the Nix sandbox lacks (round 1, W5). | Step 18: a closed loopback port. |
+| N3 | Architecture fit | `SettingsEnv` lives in `plugins.go` (Step 11) although it isn't about plugins. | Skipped: placement only; it shares the D13 settings-path search, which is in that file. |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+### Overrides earlier rounds
+- none
+
+### Residual risks (couldn't be verified offline)
+- Unchanged from round 2: the minimum Claude Code version for an entry-as-manifest with inline `mcpServers`/`hooks`; the macOS `allowUnixSockets` directory semantics (H2); the settings `env` reaching plugin MCP servers (H-check before the README claims it); the `installed_plugins.json` v2 shape (community sources, covered by the fallback and the "unknown" prompt); the 2.1.139 gate reading the CLI rather than an IDE's bundled Claude Code.
+
+### Verdict
+Approved
+
+---
+
 ## Round 2 — 2026-12-04
 
 **Summary:** Round 1's fixes hold and are consistent across Architect.md and tasks.md. The plugin hook is shell form in D3, D20 and Step 24. The exec-form gate on 2.1.139 appears in D6, D15 and Steps 14, 17 and 20. The other fixes, from W1 to W10, are each reflected in both files. This round checked the open plugin and sandbox questions against the current Claude Code docs: marketplace reference, plugin loading, components, sandboxing and env-vars. That settled two of them. `"source": "./"` is the documented form for a root plugin, and `excludedCommands` applies even when `allowUnsandboxedCommands` is `false`. It also turned up one new blocker. `installed_plugins.json` is version 2, with an *array* of install records per plugin id, and D13 described values as single objects. A parser written to D13 would read every real install as "unknown", so setup would never warn about a plugin clash. The warnings are diagnostic accuracy problems:

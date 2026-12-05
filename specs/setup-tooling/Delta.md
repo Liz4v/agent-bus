@@ -21,7 +21,7 @@
 
 ## MODIFIED
 
-- **Broker resolution** (`status`, `shim`, `admin`, `invite`, plus the new `doctor` and `setup`): **explicit `--broker` or `AGENT_BUS_URL` required; otherwise "no broker URL"** → **with neither, use the single broker file present. With none, refuse with how-to-start. With several, refuse listing them.** `pin`, `unpin`, `register` and `claim` are unchanged.
+- **Broker resolution** (`status`, `shim`, `admin`, `invite`, plus the new `doctor` and `setup`): **explicit `--broker` or `AGENT_BUS_URL` required; otherwise "no broker URL"** → **with neither, use the single broker file present. With none, refuse with how-to-start. With several, refuse listing them.** `pin`, `unpin`, `register` and `claim` are unchanged. `doctor` alone also reads `env.AGENT_BUS_URL` from the Claude Code settings, after the process environment and before the default (critic round 3).
 - **Shim without a URL:** **every tool says "no broker URL"** → **it resolves the default broker. Only no file or several files give a setup message, naming the cause.**
 - **README "Connect a Claude Code session", "The Stop hook" and "The Claude Code skills":** **build from source, then hand-run `claude mcp add`, hand-merge the hook and symlink the skills** → **install script, invite command, then `agent-bus setup` or the plugin. The manual steps stay as a documented fallback, and symlinks are still supported for developers.**
 - **README "Releasing":** **`just release` makes local commits and a tag; nothing else happens** → **the same, and pushing the tag publishes the GitHub release through CI.**

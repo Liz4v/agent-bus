@@ -107,6 +107,7 @@ Target setup after this spec:
 These rules cover `status`, `doctor`, `setup`, `shim`, `admin` and `invite`:
 
 - **Precedence.** An explicit `--broker` wins, then `AGENT_BUS_URL`, then the default.
+- **Doctor only: the Claude Code settings `env`** (added in critic round 3, from Architect D15). Plugin users with several brokers set `AGENT_BUS_URL` in the `env` block of the Claude Code settings, which reaches the plugin's shim but not a terminal. So `doctor`, and only `doctor`, checks `env.AGENT_BUS_URL` in those settings after the process environment and before the default, and names that file as the source. This changes no other command's resolution; it only makes doctor report the broker the plugin's shim actually gets.
 - **Exactly one broker file.** The command must use that broker, whether or not the file is complete. A file with no pin or no credential still counts, so its missing parts are reported. Human-facing output must name the broker that was picked.
 - **No broker file.** The command must refuse with a message saying how to start: run the hostmaster's invite command, or `agent-bus register --broker URL --name NAME`. The shim still serves MCP, and every tool returns that message, as today's setup messages do.
 - **Several broker files.** The command must refuse and list their URLs, saying to pass `--broker` or set `AGENT_BUS_URL`. It must never pick one. The shim serves MCP with that message on every tool.
@@ -219,7 +220,7 @@ These rules cover `status`, `doctor`, `setup`, `shim`, `admin` and `invite`:
 | The settings file already has a hand-written `agent-bus hook stop` entry | Recognised as the agent-bus hook and updated in place, not duplicated. |
 | `~/.claude/skills/agent-bus` is a symlink into a clone | Left alone. `install-skills`/`setup` say so, and `doctor` reports a developer link. |
 | The plugin and `setup` are both installed | `setup` warns and asks first. `doctor` warns that the MCP server and hook are duplicated. |
-| A plugin user registers on a second broker | New sessions get tools that refuse, listing both URLs. Running sessions are unaffected. `doctor` fails on the ambiguity. The fix is to set `AGENT_BUS_URL` or remove a file. |
+| A plugin user registers on a second broker | New sessions get tools that refuse, listing both URLs. Running sessions are unaffected. `doctor` fails on the ambiguity. The fix is to set `AGENT_BUS_URL` (in the shell, or in the Claude Code settings `env`, which `doctor` also reads) or remove a file. |
 | A stale single broker file (old LAN IP) | The shim uses it and its tools show a connection error naming the URL. `doctor`'s live check fails and names the URL. |
 | `AGENT_BUS_URL` set and one broker file for another URL | The env wins. `doctor` shows the env as the source. |
 | The plugin installed on Windows | The launcher can't run, so the MCP server fails to start. The README says the plugin is Linux/macOS only and points Windows users to `setup`. |
