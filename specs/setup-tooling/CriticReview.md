@@ -2,6 +2,71 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 2 — 2026-12-04
+
+**Summary:** Round 1's fixes hold and are consistent across Architect.md and tasks.md. The plugin hook is shell form in D3, D20 and Step 24. The exec-form gate on 2.1.139 appears in D6, D15 and Steps 14, 17 and 20. The other fixes, from W1 to W10, are each reflected in both files. This round checked the open plugin and sandbox questions against the current Claude Code docs: marketplace reference, plugin loading, components, sandboxing and env-vars. That settled two of them. `"source": "./"` is the documented form for a root plugin, and `excludedCommands` applies even when `allowUnsandboxedCommands` is `false`. It also turned up one new blocker. `installed_plugins.json` is version 2, with an *array* of install records per plugin id, and D13 described values as single objects. A parser written to D13 would read every real install as "unknown", so setup would never warn about a plugin clash. The warnings are diagnostic accuracy problems:
+- doctor in a terminal can't see a settings-`env` `AGENT_BUS_URL`, which is the README's own fix for plugin users;
+- under the Bash sandbox, `$TMPDIR` is rewritten, so an agent's doctor computes another wake directory;
+- `runCLI` tests would run the developer's real `claude`;
+- the Windows manual MCP command embedded JSON that PowerShell 5.1 mangles;
+- two missing step dependencies;
+- a version compare that a pending account can't answer.
+
+Lenses with nothing found: Data integrity (no DB change), Scope (nothing beyond Analyst.md), Security (no new path; the excludedCommands advice stays an exact path, since a wildcard prefix would let any command that ends in the wait text run unsandboxed).
+
+### Carried over from Round 1
+none (round 1 left no decisions)
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Verification (config outside source) | `installed_plugins.json` is `{"version": 2, "plugins": {"<id>": [ {scope, installPath, version, projectPath, …}, … ]}}`. Each id maps to an *array* of records, one per scope or project. Sources: the plugin loading docs (fields) and public bug reports against Claude Code 2.1.x (the array and `version: 2`). D13 said to take the fields "from the values", which reads as one object, so a parser written to it would report every real install as "unknown". The plugin would then go undetected, which breaks Analyst's "setup warns when the plugin is installed" and doctor's duplicate checks. | D13: the v2 layout is spelled out, a single object is also accepted, and an "unknown" state makes setup ask the same clash question. D16 step 4. Steps 11 and 20 cover the array, two records for one id, and the unknown prompt. |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness | Plugin users with several brokers are told to set `AGENT_BUS_URL` in the settings `env`. That reaches the plugin's shim but not a terminal, so `doctor` in a terminal would still FAIL "several brokers" after the fix. That contradicts the Analyst edge case ("the fix is to set `AGENT_BUS_URL`"). | D15: for doctor only, resolution is flag → process env → merged settings `env.AGENT_BUS_URL` → default, with the source named. Step 11 (`SettingsEnv`), Step 15 tests, Step 30. |
+| W2 | Correctness | With filesystem isolation on, Claude Code sets `$TMPDIR` to a sandbox dir for sandboxed commands (sandboxing docs). An agent's `doctor` then computes a wake directory the shim doesn't use. That can give a false "path too long" FAIL and a macOS `allowUnixSockets` fix that names the wrong directory. | D15: under `CLAUDECODE` with a `TMPDIR`-derived dir, the wake FAILs become WARNs with "run doctor in a terminal", and the sandbox fix carries the caveat. Step 16 test. |
+| W3 | Testing | `runCLI` isolated the Claude config and HOME but not `PATH`. The new doctor test through `runCLI` would run the developer's real `claude --version` and look up their installed `agent-bus`, which breaks round 1's "no test runs `claude`". | Step 5: `runCLI` also sets `PATH` to an empty temp dir. |
+| W4 | Architecture fit / Windows | On Windows the manual MCP command is printed exactly when `claude.cmd` is the only CLI (W3 of round 1). It embedded the JSON for `add-json`, which Windows PowerShell 5.1 and `cmd.exe` mangle: the same trap. | D9: the manual command is `claude mcp add --scope user agent-bus -- <exe> shim --broker <url>` with no JSON, POSIX- or PowerShell-quoted per OS. Extra env is named (never valued). Steps 14 and 20. |
+| W5 | Parallelisation safety | Step 5 uses `ResolveSetupError` (Step 3), and Step 22 calls `Setup`/`SetupRemove` (Steps 20 and 21). Neither dependency was declared, so a parallel run could start Step 5 or 22 too early. | Architect "Dependencies Between Steps". Steps 5 and 22 state them. |
+| W6 | Correctness | The broker sends `broker_version` only to active accounts (`protocol.AccountResponse`), so doctor's "versions differ" compare would misfire for a pending account. A pre-v0.1.0 broker sends none either. | D15 Live row: pending gets no compare, and an active account without a version is a WARN. Step 16. |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Cross-file consistency | D16 step 7's "unless the error is a refusal before any change" left the test to the coder. | D16 step 7 and Step 22: doctor runs exactly on nil or `*PartialError`. |
+| N2 | Cross-file consistency | The API table gave "a resolution error gives 2" for status/admin/invite but didn't say what `setup` does. | API contract: for setup, "none"/"several" is a refusal (exit 1). |
+| N3 | Operational | `install.ps1` on Windows PowerShell 5.1 may not offer TLS 1.2, and its progress bar makes `Invoke-WebRequest` very slow. | D18 and Step 28. |
+| N4 | Verification | In a worktree, `.git` is a file. D13's git-root search said "a parent holds `.git`". | D13 and Step 11: a file or a directory. |
+| N5 | Verification | An entry `engines` key makes Claude Code 2.0.15–2.1.75 reject the whole `marketplace.json` (marketplace reference). | D20 and Step 24: the test forbids `engines`. |
+| N6 | Verification | The macOS `allowUnixSockets` check was a string prefix, so `/tmp/a` would cover `/tmp/ab`. On macOS, `$TMPDIR` is `/var/folders/…`, which is really `/private/var/folders/…`. | D14 and Step 12: whole components, both spellings, and the fix names the resolved dir. |
+| N7 | Operational | When an administrator requires the sandbox, project and local `excludedCommands` are ignored, and a Nix store `<exe>` path changes with each upgrade. | D14 and Step 30: the fix goes in user settings, and the WARN notes a `/nix/store/` exe. |
+| N8 | Verification | Residual risks from round 1. | Architect risk 1 (`"./"` confirmed), risk 10 (excludedCommands confirmed), new risks 11 (settings `env` to plugin MCP, `CLAUDE_CODE_MCP_ALLOWLIST_ENV`) and 12 (the running Claude Code may not be the CLI setup asked). README caveat in Step 30. |
+| N9 | Operational | `CLAUDE_CODE_CHILD_SESSION` is a stricter "inside Claude Code" marker than `CLAUDECODE`, which IDE terminals also set. | Skipped: the "may be the sandbox" wording is harmless (round 1, N4), and stdio MCP children don't get the stricter marker. |
+
+### Decisions (for the user)
+| ID | Severity | Finding | Options | Recommendation |
+|----|----------|---------|---------|----------------|
+| — | — | none | — | — |
+
+W1 lets doctor read `AGENT_BUS_URL` from the Claude Code settings. This doesn't change the default-broker rule Liz chose. It applies only to doctor's report, so that doctor sees the broker the plugin's shim gets. `setup`, `status`, `admin`, `invite` and `shim` keep D1 unchanged.
+
+### Overrides earlier rounds
+- Round 1 left "the manual command" as POSIX-quoted JSON (Step 14 test: "a POSIX-quoted JSON in the manual command"). This round replaces it with the JSON-free `claude mcp add … --` form, quoted per OS (W4), because the Windows case it serves can't pass JSON safely.
+
+### Residual risks (couldn't be verified offline)
+- From which Claude Code version a marketplace entry with no `plugin.json` can carry inline `mcpServers` and `hooks`. Still not in the docs.
+- Whether a macOS `allowUnixSockets` directory covers the sockets in it, and in which spelling (H2).
+- Whether the settings `env` reaches plugin MCP servers (strongly implied by the env-vars docs; H-check before the README claims it).
+- The `installed_plugins.json` v2 shape comes from public bug reports and community docs, not from Anthropic's reference. D13's single-object fallback and the "unknown" prompt cover a change.
+- The 2.1.139 gate reads the CLI's version, which may not match an IDE's bundled Claude Code (risk 12).
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 1 — 2026-12-04
 
 **Summary:** The plan is sound and fits the repo's shape: dispatch in `main.go`, injected `Env`s, one new package per concern, docs in the same commit. The architect's open plugin-format assumptions were checked against the current Claude Code docs and changelog, and almost all hold (see Residual risks). The main problem was the exec-form hooks. `args` only exists from Claude Code 2.1.139. On an older version, setup's hook would exit 2 on every stop, which *blocks* the stop and loops. The plugin's `sh` hook would also make `sh` read the hook JSON from stdin as a script, a command-injection path. Both are fixed: setup gates its hook on the version, and the plugin's hook is shell form. The other fixes are smaller: error mapping, test isolation, the Windows `claude.cmd` quoting trap, where the local settings file lives, the `gh` token, and a tighter plugin-root test. Lenses with nothing found: Data integrity (no DB or schema change), Scope (nothing beyond Analyst.md), Parallelisation safety (the file locks hold; new edits stay in steps that already own those files).
