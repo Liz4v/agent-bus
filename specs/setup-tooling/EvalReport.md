@@ -37,7 +37,7 @@
 
 | ID | Criterion | Finding | Decision |
 |----|-----------|---------|----------|
-| E1 | BEHAVIOUR | install.ps1 second upgrade fails while the previous `.old` is in use; Analyst says replace even while running, Architect D18 specifies the current flow | 🔷 user decides: fix the script (e.g. a unique `.old` name, stale ones cleaned best-effort) or amend the spec to state the limit |
+| E1 | BEHAVIOUR | install.ps1 second upgrade fails while the previous `.old` is in use; Analyst says replace even while running, Architect D18 specifies the current flow | fix — user decided: unique `.old` name per upgrade, best-effort cleanup of stale ones, add a test |
 | E2 | PATTERNS | GOOS string branches outside `internal/platform` | fix (docs only): reword the CLAUDE.md platform bullet to say the injected-GOOS branches (command quoting, config paths, claude lookup) live in enroll/doctor/claudecfg. The code stays: injected, tested, and the Analyst allows it |
 | E3 | EDGE CASES | `runShim` wiring untested | accept — process entry point like `main`; the resolution logic (`Resolve`, `ResolveSetupError`) is unit-tested, so the gap is wiring only |
 | E4 | BEHAVIOUR | Windows installer and release.yml unverified on real systems | accept — no Windows machine or actionlint here; recorded by the coder and the README, and the spec's H3 check is a human step. Stays open as a manual check |
@@ -45,10 +45,10 @@
 ## Chosen for fix round
 
 - E2: CLAUDE.md wording only.
-- E1: pending the user's decision.
+- E1: install.ps1 uses a unique `.old` name per upgrade, removes stale `.old*` files best-effort, and gets a test (user decision).
 
 ## Verdict
 
 - [ ] **PASS**
-- [x] **PARTIAL PASS** — E1 is open (user decision) and E2 is a fix, so no archive yet
+- [x] **PARTIAL PASS** — E1 and E2 go back to the coder, so no archive yet
 - [ ] **FAIL**
