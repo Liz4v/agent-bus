@@ -98,3 +98,48 @@ Accepted by the user before this eval (not a finding): `admin invite` prints the
 - [ ] **PASS**
 - [x] **PARTIAL PASS** — three ⚠️ test gaps, all going to the coder; not archived, not pushed
 - [ ] **FAIL**
+
+
+---
+
+# Round 3 (re-eval after fix round 2)
+
+Only tests changed since round 2 (`cmd/agent-bus/main_test.go`, `internal/enroll/enroll_test.go`); no production code differs.
+
+## Computational Sensors
+
+| Check | Result |
+|-------|--------|
+| `go vet ./...`, `GOOS=windows go vet ./...`, `gofmt -l .` | ✅ clean |
+| `go test -race -cover ./...` | ✅ all pass (changed packages re-run with `-count=1`); enroll 84.2%, broker 85.7%, client 93.0%, shim 92.3% |
+| `runInvite` | ✅ 100% (was 77.8%) |
+
+## Semantic Evaluation
+
+| Criterion | Verdict | Detail |
+|-----------|---------|--------|
+| CONTRACT | ✅ | Unchanged since round 2. |
+| BEHAVIOUR | ✅ | Unchanged. |
+| EDGE CASES | ✅ | E3: `TestRegisterWithInviteAgainstOldBrokerReportsPending` (old broker answers pending; client sends the code, prints "waiting for the hostmaster's approval", never "active"). E4: `TestRegisterWithMatchingFingerprintStillConfirmsReplacement` (decline keeps the old credential and sends nothing; `yes` replaces). |
+| TESTS | ✅ | Both new tests assert the behaviour, not just run the path. |
+| PATTERNS | ✅ | No production change. |
+| COVERAGE | ✅ | E5 closed. |
+| NO EXTRAS | ✅ | Tests only. |
+
+## Triage (round 3)
+
+| ID | Criterion | Finding | Decision |
+|----|-----------|---------|----------|
+| E3 | EDGE CASES | old-broker pending test | closed |
+| E4 | EDGE CASES | fingerprint with credential test | closed |
+| E5 | COVERAGE | `runInvite` coverage | closed |
+
+## Chosen for fix round
+
+None.
+
+## Verdict (round 3)
+
+- [x] **PASS** — all criteria met; archived. Not pushed: the user's delivery decision is a PR from `onboarding`, opened after approving a push; branch `onboarding` also has no upstream, so the baseline push rule cannot apply.
+- [ ] **PARTIAL PASS**
+- [ ] **FAIL**
