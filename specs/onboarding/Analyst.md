@@ -74,6 +74,7 @@ Outcomes:
   - the broker file is missing;
   - it is unpinned or holds no credential;
   - the broker says the account is not the hostmaster.
+- **Pin failures.** When the broker's key does not match the stored pin, an admin command fails with the pin error plus the advice to run `agent-bus unpin --broker URL` only if the key is known to have changed.
 - **`list`.** It must show the following, readable in a terminal:
   - every account with its status, the hostmaster flag and creation time;
   - an expiry time for each pending request;

@@ -37,14 +37,14 @@ Accepted by the user before this eval (not a finding): `admin invite` prints the
 | ID | Criterion | Finding | Decision |
 |----|-----------|---------|----------|
 | E1 | TESTS | Untested error branches in `internal/enroll/admin.go`: `adminErr` PinError branch, `AdminMax` broker-error branch, `apiMsg`, wrong_state/no_such_account in `AdminReject`/`AdminRemove` | fix |
-| E2 | NO EXTRAS | `adminErr` pin advice on admin calls is outside the spec | 🔷 user decides: keep it and add it to the spec (then E1 tests it), or remove it |
+| E2 | NO EXTRAS | `adminErr` pin advice on admin calls is outside the spec | keep (user answered (a)): spec amended in Analyst.md ("Pin failures"); E1 tests it |
 
 ## Chosen for fix round
 
-- E1: add tests for the error branches in `internal/enroll/admin.go` listed above. If E2 is answered "remove", drop `adminErr` and its call sites and test only the remaining branches. If "keep", test `adminErr` and amend the spec.
+- E1: add tests for the error branches in `internal/enroll/admin.go` listed above, including the `adminErr` PinError branch (E2 answered keep; spec already amended).
 
 ## Verdict
 
 - [ ] **PASS**
-- [x] **PARTIAL PASS** — two ⚠️ (E1 to fix, E2 awaiting user); not archived, not pushed
+- [x] **PARTIAL PASS** — two ⚠️ (E1 to fix, E2 kept by the user's decision); not archived, not pushed
 - [ ] **FAIL**
