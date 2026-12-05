@@ -19,9 +19,9 @@
 
 ### Layer: Default broker (CLI and shim)
 
-- [ ] Step 3: `internal/shim/tools.go`: add `ResolveSetupError(err) *SetupError` with the "none", "several" and fallback texts (D2), and the doctor hint in `setupTail`.
+- [x] Step 3: `internal/shim/tools.go`: add `ResolveSetupError(err) *SetupError` with the "none", "several" and fallback texts (D2), and the doctor hint in `setupTail`.
   - Tests check that each text names the cause, lists the URLs (several), passes any other `Resolve` error through with its path (fallback), and contains no credential.
-- [ ] Step 4: `internal/shim/wake.go`: export `MaxSocketPath` and `SocketNameLen` and use them in `StartWake`; add a read-only `CheckWakeDir(opt) (string, error)`: a dir that exists must be trusted; a missing dir is fine when its parent exists; the length check applies. The index-file behaviour doesn't change.
+- [x] Step 4: `internal/shim/wake.go`: export `MaxSocketPath` and `SocketNameLen` and use them in `StartWake`; add a read-only `CheckWakeDir(opt) (string, error)`: a dir that exists must be trusted; a missing dir is fine when its parent exists; the length check applies. The index-file behaviour doesn't change.
   - Tests: `CheckWakeDir` on trusted, untrusted, missing and too-long paths; `StartWake` still refuses an over-long path.
 - [ ] Step 5: `cmd/agent-bus/main.go`: the flag defaults become `""`. Resolve through `brokerfile.Resolve` for `status` (split out of the trust-command path), `admin`, `invite` and `shim`, the shim using `ResolveSetupError`. Print the stderr note on a default (D1). Leave `pin`, `unpin`, `register` and `claim` unchanged.
   - Tests in `main_test.go`: `status` and `invite` with one broker file and no flag; none and several give exit 2 with the messages; `register` without `--broker` still refuses; `AGENT_BUS_URL` still works.

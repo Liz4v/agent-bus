@@ -59,6 +59,50 @@ type Wake struct {
 	wg     sync.WaitGroup
 }
 
+// MaxSocketPath is the longest wake-socket path the shim accepts (a Unix
+// socket path is limited to about 108 bytes).
+const MaxSocketPath = 100
+
+// SocketNameLen is the length of a default socket's file name: 16 hex digits
+// and ".sock".
+const SocketNameLen = 16 + len(".sock")
+
+// CheckWakeDir is the read-only version of what StartWake checks before it
+// listens: it returns the wake directory for opt (defaults applied) and an
+// error when the directory could not be used. A directory that exists must be
+// trusted (CheckSocketDir); a missing one is fine when its parent exists (it
+// would be created); and a default socket in it must fit MaxSocketPath. It
+// creates nothing. The index file is not looked at.
+func CheckWakeDir(opt WakeOptions) (string, error) {
+	opt = opt.withDefaults()
+	dir := WakeDir(opt)
+	if opt.Socket != "" {
+		dir = filepath.Dir(opt.Socket)
+		if !filepath.IsAbs(opt.Socket) {
+			return dir, fmt.Errorf("wake socket path %q must be absolute", opt.Socket)
+		}
+		if len(opt.Socket) > MaxSocketPath {
+			return dir, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit %d bytes)", opt.Socket, MaxSocketPath)
+		}
+	} else if n := len(dir) + 1 + SocketNameLen; n > MaxSocketPath {
+		return dir, fmt.Errorf("wake socket paths in %s would be %d bytes, over the limit of %d for a Unix socket; set a shorter TMPDIR or XDG_RUNTIME_DIR", dir, n, MaxSocketPath)
+	}
+	if _, err := os.Lstat(dir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return dir, err
+		}
+		parent := filepath.Dir(dir)
+		if fi, perr := os.Stat(parent); perr != nil || !fi.IsDir() {
+			return dir, fmt.Errorf("wake directory %s does not exist and cannot be created: %s is not a directory", dir, parent)
+		}
+		return dir, nil
+	}
+	if err := CheckSocketDir(dir, opt.UID); err != nil {
+		return dir, fmt.Errorf("refusing wake directory: %w", err)
+	}
+	return dir, nil
+}
+
 // CheckSocketDir verifies that dir is a real directory owned by uid with no
 // group or other permission bits (D7).
 func CheckSocketDir(dir string, uid int) error {
@@ -140,7 +184,7 @@ func StartWake(m *Mirror, sess *Session, opt WakeOptions) (*Wake, error) {
 		return nil, err
 	}
 	w.sock = filepath.Join(w.dir, hex.EncodeToString(rnd[:])+".sock")
-	if len(w.sock) > 100 {
+	if len(w.sock) > MaxSocketPath {
 		return nil, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit about 108 bytes); set a shorter TMPDIR or XDG_RUNTIME_DIR", w.sock)
 	}
 	ln, err := net.Listen("unix", w.sock)
@@ -171,8 +215,8 @@ func startFixedWake(w *Wake) (*Wake, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("wake socket path %q must be absolute", path)
 	}
-	if len(path) > 100 {
-		return nil, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit 100 bytes)", path)
+	if len(path) > MaxSocketPath {
+		return nil, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit %d bytes)", path, MaxSocketPath)
 	}
 	w.dir = filepath.Dir(path)
 	if _, err := os.Lstat(w.dir); errors.Is(err, os.ErrNotExist) {
