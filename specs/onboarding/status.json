@@ -1,0 +1,11 @@
+{
+  "feature": "onboarding",
+  "status": "ready",
+  "current_step": 0,
+  "total_steps": 29,
+  "completed_steps": [],
+  "errors": [],
+  "notes": [
+    "Critic round 1 (2026-12-04): 1B/7W/8N applied (2 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round."
+  ]
+}
