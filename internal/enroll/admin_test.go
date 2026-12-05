@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
+	"github.com/Liz4v/agent-bus/internal/client"
 	"github.com/Liz4v/agent-bus/internal/testutil"
 )
 
@@ -223,4 +225,70 @@ func TestAdminInviteErrors(t *testing.T) {
 	if err := f.env(true, "").AdminInvite(bg, f.url, "g0"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAdminPinMismatchAdvice(t *testing.T) {
+	f := newFixture(t)
+	cred := f.hostmaster()
+	wrong := "SHA256:" + strings.Repeat("A", 43)
+	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: wrong, Account: "boss", Credential: cred, Hostmaster: true})
+	err := f.env(true, "").AdminList(bg, f.url)
+	wantErr(t, err, "does not match the pinned")
+	wantErr(t, err, "run `agent-bus unpin --broker "+f.url+"` only if you know the broker's key changed")
+	// Other errors pass through unchanged.
+	plain := errors.New("plain")
+	if got := f.env(true, "").adminErr(f.url, plain); got != plain {
+		t.Fatalf("adminErr changed a non-pin error: %v", got)
+	}
+}
+
+func TestApiMsg(t *testing.T) {
+	if code, msg := apiMsg(errors.New("boom")); code != "" || msg != "boom" {
+		t.Fatalf("plain error: %q %q", code, msg)
+	}
+	if code, msg := apiMsg(&client.APIError{Status: 400, Code: "bad_request", Message: "nope"}); code != "bad_request" || msg != "nope" {
+		t.Fatalf("api error: %q %q", code, msg)
+	}
+}
+
+func TestAdminMaxBrokerError(t *testing.T) {
+	f := newFixture(t)
+	f.hostmaster()
+	wantErr(t, f.env(true, "").AdminMax(bg, f.url, 0), "max must be between")
+}
+
+// A hostmaster broker whose admin routes all fail with a server error: every
+// admin command passes the error through instead of rewriting it.
+func TestAdminRoutesFailing(t *testing.T) {
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/account" {
+			fmt.Fprint(w, `{"name":"boss","status":"active","hostmaster":true,"broker_version":"v0.2.0","features":["rooms","invites"]}`)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		fmt.Fprint(w, `{"code":"internal","message":"boom"}`)
+	}))
+	f := newFixture(t)
+	brokerfile.Save(f.dir, brokerfile.File{URL: ts.URL, Fingerprint: pin, Account: "boss", Credential: "c", Hostmaster: true})
+	e := func(in string) *Env { return f.env(true, in) }
+	wantErr(t, e("").AdminList(bg, ts.URL), "boom")
+	wantErr(t, e("").AdminApprove(bg, ts.URL, "alice"), "boom")
+	wantErr(t, e("yes\n").AdminReject(bg, ts.URL, "alice"), "boom")
+	wantErr(t, e("yes\n").AdminRemove(bg, ts.URL, "alice"), "boom")
+	wantErr(t, e("").AdminMax(bg, ts.URL, 3), "boom")
+	wantErr(t, e("").AdminInvite(bg, ts.URL, "guest"), "boom")
+}
+
+func TestAdminRejectRemoveRefusals(t *testing.T) {
+	f := newFixture(t)
+	f.hostmaster()
+	// Reject an active account: the broker answers wrong_state.
+	f.pendingAccount("bob")
+	f.store.Approve(bg, "bob")
+	wantErr(t, f.env(true, "yes\n").AdminReject(bg, f.url, "bob"), "cannot reject bob")
+	// Remove a pending account and an unknown one.
+	f.pendingAccount("carol")
+	wantErr(t, f.env(true, "yes\n").AdminRemove(bg, f.url, "carol"), "cannot remove carol")
+	wantErr(t, f.env(true, "yes\n").AdminRemove(bg, f.url, "ghost"), "cannot remove ghost")
 }
