@@ -74,3 +74,90 @@ func TestBuildVersionFallsBackToDev(t *testing.T) {
 		t.Errorf("version printed %q (exit %d)", out.String(), code)
 	}
 }
+
+// runCLI runs the command line with a non-terminal stdin and an empty config
+// directory, so a human-only command stops at its terminal check.
+func runCLI(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	t.Setenv("AGENT_BUS_CONFIG_DIR", t.TempDir())
+	t.Setenv("AGENT_BUS_URL", "")
+	var out, errb bytes.Buffer
+	code = run(args, strings.NewReader(""), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestAdminUsageErrorsExit2(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no action":        {"admin"},
+		"unknown action":   {"admin", "frobnicate", "--broker", "https://h:7700"},
+		"missing NAME":     {"admin", "approve", "--broker", "https://h:7700"},
+		"non-integer N":    {"admin", "max", "many", "--broker", "https://h:7700"},
+		"missing N":        {"admin", "max", "--broker", "https://h:7700"},
+		"extra positional": {"admin", "approve", "bob", "alice", "--broker", "https://h:7700"},
+		"list with NAME":   {"admin", "list", "bob", "--broker", "https://h:7700"},
+		"no broker":        {"admin", "list"},
+		"bad flag":         {"admin", "list", "--nope"},
+	} {
+		code, _, stderr := runCLI(t, args...)
+		if code != 2 {
+			t.Errorf("%s: exit %d, want 2 (%s)", name, code, stderr)
+		}
+		if name != "no broker" && name != "bad flag" && !strings.Contains(stderr, "usage: agent-bus admin") {
+			t.Errorf("%s: no usage in %q", name, stderr)
+		}
+	}
+}
+
+func TestAdminFlagsBeforeOrAfterThePositional(t *testing.T) {
+	for _, args := range [][]string{
+		{"admin", "approve", "bob", "--broker", "https://h:7700"},
+		{"admin", "approve", "--broker", "https://h:7700", "bob"},
+		{"admin", "max", "3", "--broker", "https://h:7700"},
+		{"admin", "reject", "--broker=https://h:7700", "bob"},
+		{"admin", "list", "--broker", "https://h:7700"},
+		{"admin", "invite", "bob", "--broker", "https://h:7700"},
+	} {
+		code, _, stderr := runCLI(t, args...)
+		// It reached the flow: stdin is not a terminal, a human-only refusal.
+		if code != 1 || !strings.Contains(stderr, "human-only") || strings.Contains(stderr, "no broker URL") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, stderr)
+		}
+	}
+}
+
+func TestInviteNeedsABrokerAndPrintsTheCommand(t *testing.T) {
+	if code, _, stderr := runCLI(t, "invite"); code != 2 || !strings.Contains(stderr, "no broker URL") {
+		t.Errorf("invite without --broker: exit %d, %q", code, stderr)
+	}
+	// Not pinned here: an error, not a usage error.
+	if code, _, stderr := runCLI(t, "invite", "--broker", "https://h:7700", "--name", "bob"); code != 1 || !strings.Contains(stderr, "not pinned") {
+		t.Errorf("invite unpinned: exit %d, %q", code, stderr)
+	}
+}
+
+func TestRegisterAndPinTakeFingerprintAndInvite(t *testing.T) {
+	for _, args := range [][]string{
+		{"register", "--broker", "https://h:7700", "--name", "bob", "--fingerprint", "SHA256:x", "--invite", "code"},
+		{"pin", "--broker", "https://h:7700", "--fingerprint", "SHA256:x"},
+	} {
+		code, _, stderr := runCLI(t, args...)
+		if code != 1 || !strings.Contains(stderr, "human-only") {
+			t.Errorf("%v: exit %d, %q", args, code, stderr)
+		}
+	}
+	// claim takes neither flag.
+	if code, _, _ := runCLI(t, "claim", "--broker", "https://h:7700", "--name", "bob", "--fingerprint", "SHA256:x"); code != 2 {
+		t.Errorf("claim --fingerprint: exit %d, want 2", code)
+	}
+	if code, _, _ := runCLI(t, "pin", "--broker", "https://h:7700", "--invite", "x"); code != 2 {
+		t.Errorf("pin --invite: exit %d, want 2", code)
+	}
+}
+
+func TestUsageListsAdminAndInvite(t *testing.T) {
+	for _, want := range []string{"admin ", "invite ", "--fingerprint", "--invite"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("usage lacks %q", want)
+		}
+	}
+}

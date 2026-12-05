@@ -515,7 +515,7 @@ func TestSubscribedSessionWithNoNameStaysArmedAndWakesOnRegistration(t *testing.
 	}
 	c, br := dial(t, e.w.Path(), "WAIT")
 	noReply(t, c, br, 400*time.Millisecond) // no name, but subscribed: still armed
-	if _, err := e.tb.store.Register(bg, "newbie", ""); err != nil {
+	if _, err := e.tb.store.Register(bg, "newbie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	line, err := readLine(c, br, 3*time.Second)

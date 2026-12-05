@@ -42,10 +42,10 @@ func TestAdminToolsAgainstRealBroker(t *testing.T) {
 	tb := newTestBroker(t)
 	e := hostmasterShim(t, tb)
 	anon := tb.newClient("")
-	if _, err := anon.Register(bg, "alice", ""); err != nil {
+	if _, err := anon.Register(bg, "alice", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := anon.Register(bg, "bob", ""); err != nil {
+	if _, err := anon.Register(bg, "bob", "", ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,7 +156,7 @@ func TestSubscribeThenImmediateWaitStaysArmed(t *testing.T) {
 	if !e.m.Summary().AdminSubscribed {
 		t.Fatal("the mirror was not refreshed by admin_subscribe")
 	}
-	if _, err := tb.store.Register(bg, "newbie", ""); err != nil {
+	if _, err := tb.store.Register(bg, "newbie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if line, err := readLine(c, br, 3*time.Second); err != nil || !strings.Contains(line, `"pending"`) {
@@ -189,7 +189,7 @@ func TestKeeperResubscribesAfterForcedDrop(t *testing.T) {
 		t.Fatalf("subscribe called %d times, want 2", n)
 	}
 	// The drop held no name, so there is no notice; a registration still arrives.
-	if _, err := tb.store.Register(bg, "newbie", ""); err != nil {
+	if _, err := tb.store.Register(bg, "newbie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	e.eventually(func(s Snapshot) bool { return len(s.Rows) > 0 })
@@ -255,7 +255,7 @@ func TestKeeperStopsWhenAccountRemovedAndWakesArmedWait(t *testing.T) {
 
 	// Recovery replaces the hostmaster: the old account is removed.
 	code, _, _ := tb.store.IssueClaim(bg)
-	if _, err := tb.store.Register(bg, "boss2", code); err != nil {
+	if _, err := tb.store.Register(bg, "boss2", code, ""); err != nil {
 		t.Fatal(err)
 	}
 	line, err := readLine(c, br, 10*time.Second)
@@ -404,7 +404,7 @@ func TestSubscribedSessionWithNoNameIsStillWokenByARegistration(t *testing.T) {
 	}
 	c, br := dial(t, w.Path(), "WAIT")
 	noReply(t, c, br, 300*time.Millisecond) // no name, but subscribed: armed
-	if _, err := tb.store.Register(bg, "newbie", ""); err != nil {
+	if _, err := tb.store.Register(bg, "newbie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if line, err := readLine(c, br, 3*time.Second); err != nil || !strings.Contains(line, `"pending"`) {
@@ -420,5 +420,83 @@ func TestSubscribedSessionWithNoNameIsStillWokenByARegistration(t *testing.T) {
 	}
 	if got := e.mustOK("read", nil); !strings.Contains(got, "newbie") {
 		t.Fatalf("the admin row was lost: %s", got)
+	}
+}
+
+func TestAdminListShowsInvitesAndRejectCancelsOne(t *testing.T) {
+	tb := newTestBroker(t)
+	e := hostmasterShim(t, tb)
+	boss := tb.newClient(tb.bossCred)
+	inv, err := boss.CreateInvite(bg, tb.bossCred, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := e.mustOK("admin_list_accounts", nil)
+	for _, want := range []string{"invite for <account-name>guest</account-name>, expires ", "1 of 20 invites outstanding"} {
+		if !strings.Contains(list, want) {
+			t.Errorf("list lacks %q:\n%s", want, list)
+		}
+	}
+	if strings.Contains(list, inv.Code) {
+		t.Fatal("the invite code is in the list text")
+	}
+	if out := e.mustOK("admin_reject", map[string]any{"name": "guest"}); !strings.Contains(out, "Cancelled the invite for <account-name>guest</account-name>") {
+		t.Fatalf("cancel: %s", out)
+	}
+	if list := e.mustOK("admin_list_accounts", nil); strings.Contains(list, "invite for") {
+		t.Fatalf("a cancelled invite is still listed:\n%s", list)
+	}
+	if text, isErr := e.call("admin_reject", map[string]any{"name": "guest"}); !isErr || !strings.Contains(text, "no pending or active account") {
+		t.Fatalf("reject nothing: %v %s", isErr, text)
+	}
+}
+
+func TestAdminListWordingWithPendingAboveTheLimit(t *testing.T) {
+	tb := newTestBroker(t)
+	e := hostmasterShim(t, tb)
+	boss := tb.newClient(tb.bossCred)
+	anon := tb.newClient("")
+	if _, err := boss.SetMaxAccounts(bg, tb.bossCred, 1); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := anon.Register(bg, "p"+strings.Repeat("x", i+1), "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inv, err := boss.CreateInvite(bg, tb.bossCred, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := anon.Register(bg, "guest", "", inv.Code); err != nil || res.Status != "pending" {
+		t.Fatalf("invite at the cap: %+v %v", res, err)
+	}
+	list := e.mustOK("admin_list_accounts", nil)
+	if !strings.Contains(list, "21 pending requests (new registrations without an invite are refused once 20 are pending)") {
+		t.Fatalf("list:\n%s", list)
+	}
+	if strings.Contains(list, "21 of 20") || strings.Contains(list, "of 20 pending") {
+		t.Fatalf("the wording claims a limit that is not one:\n%s", list)
+	}
+}
+
+func TestAdminToolDescriptionsMentionTheNewLimits(t *testing.T) {
+	tb := newTestBroker(t)
+	e := hostmasterShim(t, tb)
+	res, err := e.cs.ListTools(bg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"admin_list_accounts": {"24 hours", "20", "invites"},
+		"admin_approve":       {"account_limit"},
+		"admin_reject":        {"cancel ONE outstanding invite"},
+	}
+	for _, tl := range res.Tools {
+		for _, w := range want[tl.Name] {
+			if !strings.Contains(tl.Description, w) {
+				t.Errorf("%s lacks %q: %s", tl.Name, w, tl.Description)
+			}
+		}
 	}
 }

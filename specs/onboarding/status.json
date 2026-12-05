@@ -1,13 +1,44 @@
 {
   "feature": "onboarding",
-  "status": "ready",
-  "current_step": 0,
+  "status": "complete",
+  "current_step": 29,
   "total_steps": 29,
-  "completed_steps": [],
+  "completed_steps": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29
+  ],
   "errors": [],
   "notes": [
     "Critic round 1 (2026-12-04): 1B/7W/8N applied (2 notes skipped), 0 decisions open, verdict Blockers fixed, verify next round.",
     "Critic round 2 (2026-12-04): 1B/3W/7N applied, 0 decisions open, verdict Blockers fixed, verify next round.",
-    "Critic round 3 (2026-12-04): 0B/2W/3N applied (2 notes skipped), 0 decisions open, verdict Approved."
+    "Critic round 3 (2026-12-04): 0B/2W/3N applied (2 notes skipped), 0 decisions open, verdict Approved.",
+    "Coder (2026-12-04): all 29 steps done. Coverage: internal/broker 85.7% (invites.go >= 80%), internal/enroll 81.0%, internal/client 93.0%."
   ]
 }

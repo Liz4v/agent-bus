@@ -343,10 +343,10 @@ func TestSweepExpiresPendingAndPrunesRetired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.Register(bg, "boss", code); err != nil {
+	if _, err := e.s.Register(bg, "boss", code, ""); err != nil {
 		t.Fatal(err)
 	}
-	p, err := e.s.Register(bg, "waiting", "")
+	p, err := e.s.Register(bg, "waiting", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,10 +388,10 @@ func TestSweepContinuesPastAFailingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.s.Register(bg, "boss", code); err != nil { // a broker takes registrations once claimed
+	if _, err := e.s.Register(bg, "boss", code, ""); err != nil { // a broker takes registrations once claimed
 		t.Fatal(err)
 	}
-	if _, err := e.s.Register(bg, "waiting", ""); err != nil {
+	if _, err := e.s.Register(bg, "waiting", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	e.clk.Advance(protocol.PendingExpiry + time.Second) // past DisconnectAfter too
@@ -505,5 +505,54 @@ func TestReapFreesTheNameAndRecordsTheDeparture(t *testing.T) {
 	mustSend(t, e.s, b, "alice", "who is this?")
 	if got := inboxOf(t, e.s, d); len(got) != 1 || !got[0].FirstContact {
 		t.Fatalf("new holder rows: %+v", got)
+	}
+}
+
+func TestSweepExpiresInvites(t *testing.T) {
+	e := newSweepEnv(t)
+	if _, err := e.s.db.Exec(`INSERT INTO invites(name_key, name, code_hash, created_at, expires_at) VALUES('a','a',x'01',?,?)`,
+		e.clk.Now().Unix(), e.clk.Now().Add(protocol.InviteExpiry).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		var n int
+		e.s.db.QueryRow("SELECT COUNT(*) FROM invites").Scan(&n)
+		return n
+	}
+	e.clk.Advance(protocol.InviteExpiry - time.Minute)
+	e.sweep()
+	if count() != 1 {
+		t.Fatal("a live invite was swept")
+	}
+	e.clk.Advance(2 * time.Minute)
+	e.sweep()
+	if count() != 0 {
+		t.Fatal("an expired invite survived the sweep")
+	}
+}
+
+func TestSweepExpiresInvitesDespiteAnExpiryFailure(t *testing.T) {
+	e := newSweepEnv(t)
+	if _, err := e.s.db.Exec(`INSERT INTO invites(name_key, name, code_hash, created_at, expires_at) VALUES('a','a',x'01',1,2)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.db.Exec(`CREATE TRIGGER fail_pending BEFORE DELETE ON accounts BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ := e.s.IssueClaim(bg)
+	if _, err := e.s.Register(bg, "boss", code, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.Register(bg, "waiting", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(protocol.PendingExpiry + time.Second)
+	if err := e.sw.Sweep(bg); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("Sweep error = %v", err)
+	}
+	var n int
+	e.s.db.QueryRow("SELECT COUNT(*) FROM invites").Scan(&n)
+	if n != 0 {
+		t.Fatal("the invite sweep was skipped after the pending failure")
 	}
 }

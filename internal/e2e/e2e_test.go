@@ -55,6 +55,7 @@ type harness struct {
 	url, pin string
 	hits     sync.Map // Authorization header -> *atomic.Int64, requests that reached the broker handler
 	bossCred string
+	dbPath   string // the broker's database, for read-only checks
 
 	mu    sync.Mutex
 	creds map[string]string // account name -> credential
@@ -117,7 +118,8 @@ func (h *harness) restart(opts harnessOpts) {
 
 func newHarnessOpts(t *testing.T, opts harnessOpts) *harness {
 	t.Helper()
-	store, err := broker.OpenStore(filepath.Join(t.TempDir(), "e2e.db"), nil, nil)
+	dbPath := filepath.Join(t.TempDir(), "e2e.db")
+	store, err := broker.OpenStore(dbPath, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +127,7 @@ func newHarnessOpts(t *testing.T, opts harnessOpts) *harness {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store.SetLogger(quiet)
 	store.SetAttachments(filepath.Join(t.TempDir(), "attachments"), protocol.DefaultMaxAttachmentBytes)
-	h := &harness{t: t, store: store, creds: map[string]string{}, tracker: broker.NewTracker(nil), logs: &syncBuffer{}}
+	h := &harness{t: t, store: store, dbPath: dbPath, creds: map[string]string{}, tracker: broker.NewTracker(nil), logs: &syncBuffer{}}
 	inner := h.newServer(opts)
 	h.handler.Store(&inner)
 	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +146,7 @@ func newHarnessOpts(t *testing.T, opts harnessOpts) *harness {
 	if err != nil || mode != protocol.ClaimModeClaim {
 		t.Fatalf("issue claim: %q %v", mode, err)
 	}
-	res, err := h.client("").Register(bg, "boss", code)
+	res, err := h.client("").Register(bg, "boss", code, "")
 	if err != nil || !res.Hostmaster {
 		t.Fatalf("claim: %+v %v", res, err)
 	}
@@ -174,7 +176,7 @@ func (h *harness) account(name string) string {
 	if c, ok := h.creds[name]; ok {
 		return c
 	}
-	res, err := h.store.Register(bg, name, "")
+	res, err := h.store.Register(bg, name, "", "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -590,7 +592,7 @@ func TestAccountsUnauthenticatedPendingAndPinned(t *testing.T) {
 	}
 
 	// A pending user's shim reports "pending approval" and works after approval.
-	res, err := h.client("").Register(bg, "pendy", "")
+	res, err := h.client("").Register(bg, "pendy", "", "")
 	if err != nil || res.Status != protocol.AccountPending {
 		t.Fatalf("register: %+v %v", res, err)
 	}
@@ -720,7 +722,7 @@ func TestSubscribedHostmasterIsWokenByARegistrationAndApproves(t *testing.T) {
 	if out := runHook(t, "agent-bus wait --socket "+boss.wake.Path()); out != "" {
 		t.Fatalf("hook with an armed wait: %q", out)
 	}
-	if _, err := h.client("").Register(bg, "newbie", ""); err != nil {
+	if _, err := h.client("").Register(bg, "newbie", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -765,7 +767,7 @@ func TestRecoveryThroughTheControlSocketReplacesTheHostmaster(t *testing.T) {
 	if err != nil || r.Mode != protocol.ClaimModeRecover {
 		t.Fatalf("recover: %+v %v", r, err)
 	}
-	res, err := h.client("").Register(bg, "boss2", r.ClaimCode)
+	res, err := h.client("").Register(bg, "boss2", r.ClaimCode, "")
 	if err != nil || !res.Hostmaster {
 		t.Fatalf("recovery claim: %+v %v", res, err)
 	}
@@ -782,7 +784,7 @@ func TestRecoveryThroughTheControlSocketReplacesTheHostmaster(t *testing.T) {
 		t.Fatalf("new hostmaster list: %s", out)
 	}
 	// The recovery code is single-use.
-	if _, err := h.client("").Register(bg, "boss3", r.ClaimCode); err == nil {
+	if _, err := h.client("").Register(bg, "boss3", r.ClaimCode, ""); err == nil {
 		t.Fatal("a recovery code worked twice")
 	}
 }

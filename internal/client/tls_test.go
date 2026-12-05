@@ -89,7 +89,7 @@ func TestTLS12ServerIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Register(bg, "x", ""); err == nil {
+	if _, err := c.Register(bg, "x", "", ""); err == nil {
 		t.Fatal("a TLS 1.2 server was accepted")
 	}
 }

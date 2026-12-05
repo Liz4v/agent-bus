@@ -6,7 +6,7 @@
 
 ### Layer: Protocol and identity
 
-- [ ] **Step 1: Protocol account constants and types.** Edit `internal/protocol/accounts.go`:
+- [x] **Step 1: Protocol account constants and types.** Edit `internal/protocol/accounts.go`:
   - `PendingLimit = 20`, `PendingExpiry = 24 * time.Hour`;
   - new `InviteLimit = 20`, `InviteExpiry = 24 * time.Hour`;
   - `RegisterRequest.Invite string \`json:"invite,omitempty"\``;
@@ -19,7 +19,7 @@
   Add a test in `internal/protocol/protocol_test.go` that the JSON round trip of `RegisterRequest` omits an empty `invite`.
 
   Validation: `go test ./internal/protocol`.
-- [ ] **Step 2: Feature name.** Edit `internal/protocol/features.go`: `FeatureInvites = "invites"`, `Features = []string{FeatureRooms, FeatureInvites}`. Update `features_test.go`. Other exact-list expectations outside `internal/protocol` (critic round 2 found them; the grep `FeatureRooms}` matches none of them) belong to later steps:
+- [x] **Step 2: Feature name.** Edit `internal/protocol/features.go`: `FeatureInvites = "invites"`, `Features = []string{FeatureRooms, FeatureInvites}`. Update `features_test.go`. Other exact-list expectations outside `internal/protocol` (critic round 2 found them; the grep `FeatureRooms}` matches none of them) belong to later steps:
   - `internal/broker/server_negotiate_test.go` around lines 39 and 89 (`len(r.Features) != 1`): step 11;
   - `internal/enroll/enroll_test.go` around line 393 (`"features:   names, rooms"`): step 18;
   - `internal/e2e/negotiate_test.go` around line 42 (`"client_features=[rooms]"`, the shim declares `protocol.Features`): step 24.
@@ -27,7 +27,7 @@
   Re-grep with `grep -rn 'rooms\]\|names, rooms\|len(.*Features) != 1' internal cmd` before closing those steps.
 
   Validation: `go test ./internal/protocol`.
-- [ ] **Step 3: Fingerprint validation.** Add `ValidFingerprint(s string) bool` to `internal/identity/identity.go`: the `FingerprintPrefix` plus `base64.RawStdEncoding.Strict()` that decodes to exactly 32 bytes (strict, so a non-canonical last character is "malformed", not a confusing "mismatch"). Test it in `identity_test.go`:
+- [x] **Step 3: Fingerprint validation.** Add `ValidFingerprint(s string) bool` to `internal/identity/identity.go`: the `FingerprintPrefix` plus `base64.RawStdEncoding.Strict()` that decodes to exactly 32 bytes (strict, so a non-canonical last character is "malformed", not a confusing "mismatch"). Test it in `identity_test.go`:
   - it accepts a real `FingerprintSPKI` output;
   - it rejects a missing prefix, padding, a wrong length, a non-base64 character, a lowercase prefix and a non-canonical last character.
 
@@ -35,7 +35,7 @@
 
 ### Layer: Broker store
 
-- [ ] **Step 4: Migration 5.** In `internal/broker/store.go`:
+- [x] **Step 4: Migration 5.** In `internal/broker/store.go`:
   - add `schemaV5`, which creates the `invites` table exactly as in Architect.md;
   - restructure `migrate`: return early only at `v >= 5`, run `schemaV4` only when `v < 4`, run `schemaV5` when `v < 5`, then set `user_version = 5`.
 
@@ -47,7 +47,7 @@
   Update the existing assertions that expect `user_version` 4 after a migration or a fresh open: `store_test.go` (around lines 121, 578, 749, 792) and `rooms_test.go` (around line 702). The "after a failed migration, want 1/2" assertions stay as they are.
 
   Validation: `go test -race -run 'Migrat|Store' ./internal/broker`.
-- [ ] **Step 5: Invite store methods.** Create `internal/broker/invites.go`:
+- [x] **Step 5: Invite store methods.** Create `internal/broker/invites.go`:
   - `(s *Store) CreateInvite(ctx, name) (resp protocol.InviteResponse, replaced bool, err error)` (`replaced` is true when an unexpired invite for that name key was overwritten, for the audit line):
     - an invalid name → `ErrBadRequest`-style 400;
     - run `tx.expirePending()` first in the same transaction (as `Register`, `Approve`, `Reject` and `ListAccounts` do), so a pending request past its 24 h that the sweeper hasn't reached yet doesn't block the invite as "name in use" (critic round 3);
@@ -60,7 +60,7 @@
   - `(tx *Tx) listInvites() ([]protocol.InviteInfo, error)`: unexpired, by name.
 
   Validation: `go build ./internal/broker`.
-- [ ] **Step 6: Register rules.** In `internal/broker/accounts.go`, `Store.Register` gains an `invite string` parameter. Update its caller in `server_accounts.go` in this step with `req.Invite`, and every test caller with `""`. The test callers are in several packages, not only `internal/broker` (critic round 2): `internal/broker/{accounts,claim,control,server,sweeper}_test.go`, `internal/shim/{admin,session,wake}_test.go`, `internal/client/client_test.go` (`tb.store.Register`) and `internal/e2e/e2e_test.go` (`h.store.Register`). Re-grep `grep -rn 'store\.Register(\|s\.Register(' --include=*_test.go internal`.
+- [x] **Step 6: Register rules.** In `internal/broker/accounts.go`, `Store.Register` gains an `invite string` parameter. Update its caller in `server_accounts.go` in this step with `req.Invite`, and every test caller with `""`. The test callers are in several packages, not only `internal/broker` (critic round 2): `internal/broker/{accounts,claim,control,server,sweeper}_test.go`, `internal/shim/{admin,session,wake}_test.go`, `internal/client/client_test.go` (`tb.store.Register`) and `internal/e2e/e2e_test.go` (`h.store.Register`). Re-grep `grep -rn 'store\.Register(\|s\.Register(' --include=*_test.go internal`.
   - After the "name taken" check:
     - if `tx.inviteFor(key)` finds an invite and `invite == ""` → `refuse("name reserved by an invite")`;
     - if `invite != ""` and (there is no invite, or `!bytes.Equal(secret.Hash(invite), hash)`) → `refuse("bad invite")`.
@@ -78,19 +78,19 @@
   - Update the doc comment of `Register` (pending, active via invite, hostmaster via claim).
 
   Validation: `go vet ./...` (it compiles the test files of every package, which `go build` does not).
-- [ ] **Step 7: Reject and list.** In `internal/broker/accounts.go`:
+- [x] **Step 7: Reject and list.** In `internal/broker/accounts.go`:
   - `Store.Reject` returns `(canonical, status string, err error)`. When `tx.accountByName` returns `ErrNoSuchAccount` and `tx.inviteFor(key)` finds an invite, delete it and return status `InviteCancelled`, with the invite's stored name as canonical. Otherwise return `AccountRejected` as today.
   - `ListAccounts` fills `Invites` (non-nil) and `InviteLimit`.
   - Update the callers in `server_accounts.go` (`adminReject`) and the test callers in `internal/broker/accounts_test.go` (about six `e.s.Reject` calls) minimally, so the build passes; step 9 finalises the response.
 
   Validation: `go vet ./...`.
-- [ ] **Step 8: Sweeper.** In `internal/broker/sweeper.go`, call `sw.store.ExpireInvites(ctx)` after `ExpirePending`, independently, appending its own error to `errs`. A failure of one doesn't skip the other.
+- [x] **Step 8: Sweeper.** In `internal/broker/sweeper.go`, call `sw.store.ExpireInvites(ctx)` after `ExpirePending`, independently, appending its own error to `errs`. A failure of one doesn't skip the other.
 
   Validation: `go build ./internal/broker`.
 
 ### Layer: Broker server
 
-- [ ] **Step 9: Admin auth and handlers.** In `internal/broker/server_accounts.go`:
+- [x] **Step 9: Admin auth and handlers.** In `internal/broker/server_accounts.go`:
   - **`adminAuthAny(h adminHandler)`:**
     - if there is no bearer → `ErrUnauthorized`;
     - if `SessionByToken` succeeds → behave as `adminAuth` does today (touch the tracker, `SessionIdentity`, hostmaster check);
@@ -105,12 +105,12 @@
   - **`adminSubscribe`:** stays on the session-only `adminAuth`.
 
   Validation: `go build ./internal/broker`.
-- [ ] **Step 10: Routes.** In `internal/broker/server.go`:
+- [x] **Step 10: Routes.** In `internal/broker/server.go`:
   - add `POST /v1/admin/invite` → `adminAuthAny(adminInvite)`;
   - switch list, approve, reject, remove and max-accounts to `adminAuthAny`.
 
   Validation: `go build ./...`.
-- [ ] **Step 11: Broker tests.** Update and add tests in `internal/broker/accounts_test.go`, `invites_test.go` (new), `sweeper_test.go`, `server_accounts_test.go`, `server_negotiate_test.go` (the feature lists):
+- [x] **Step 11: Broker tests.** Update and add tests in `internal/broker/accounts_test.go`, `invites_test.go` (new), `sweeper_test.go`, `server_accounts_test.go`, `server_negotiate_test.go` (the feature lists):
   - **Rewrite, don't delete,** the tests that assert a refusal at the active cap: `TestCapAtRegistrationAndApproval` (both register-at-cap asserts), `TestDefaultCapIsFive` (the 6th registration now queues; approving it fails with `account_limit`), and the "Active cap" half of `TestIdenticalRefusalsAndLoggedReasons` (it must now assert queuing).
   - **Uniform refusal:** extend `TestIdenticalRefusalsAndLoggedReasons` with the new reasons ("name reserved by an invite", "bad invite": wrong code, another name's code, expired, used) and assert every refusal has the same status, code and message, and that no code appears in the log.
   - **Register:**
@@ -146,7 +146,7 @@
 
 ### Layer: Client
 
-- [ ] **Step 12: Client methods.** Edit `internal/client/accounts.go`:
+- [x] **Step 12: Client methods.** Edit `internal/client/accounts.go`:
   - `Register(ctx, name, claimCode, invite string)`;
   - `CreateInvite(ctx, bearer, name) (protocol.InviteResponse, error)`;
   - `Reject(ctx, bearer, name) (protocol.RejectResponse, error)`.
@@ -158,7 +158,7 @@
   Update the existing callers only as far as the build needs: pass `""` and ignore the new return. They are `internal/shim/admin.go` (`Reject`), `internal/enroll/enroll.go` (`Register`), and the test callers `internal/client/{accounts,tls}_test.go`, `internal/shim/admin_test.go` (`anon.Register`) and `internal/e2e/e2e_test.go` (`h.client("").Register`, five calls).
 
   Validation: `go vet ./...`.
-- [ ] **Step 13: Client tests.** In `internal/client/client_test.go`:
+- [x] **Step 13: Client tests.** In `internal/client/client_test.go`:
   - `Register` sends `invite` only when non-empty;
   - `CreateInvite` decodes the response;
   - `Reject` decodes `{name, status}`;
@@ -169,7 +169,7 @@
 
 ### Layer: Shim
 
-- [ ] **Step 14: Admin tool texts.** In `internal/shim/admin.go`:
+- [x] **Step 14: Admin tool texts.** In `internal/shim/admin.go`:
   - **`admin_list_accounts`:** after the accounts, list the outstanding invites ("invite for NAME, expires <RFC3339>"), with every name escaped as account names are today. Add "X of InviteLimit invites outstanding" when the broker sent `invite_limit > 0`.
   - **Pending wording.** Accounts made by an invite at the cap count as pending but are outside the pending limit, so `pending` can exceed `pending_limit` (up to 40). Today's "%d of %d pending requests allowed" would then read "22 of 20 allowed". Reword it so it stays true, e.g. "%d pending requests (new registrations without an invite are refused once %d are pending)".
   - **`admin_reject`:** for `invite_cancelled`, say "cancelled the invite for NAME".
@@ -179,13 +179,13 @@
     - `admin_reject` also cancels an outstanding invite.
 
   Validation: `go build ./internal/shim`.
-- [ ] **Step 15: Shim tests.** Update the admin tests (`internal/shim/*admin*_test.go`, or wherever `admin_list_accounts` is tested): the list shows invites and no code, the reject text for a cancelled invite, the exact feature lists if asserted, and the list text with `pending` above `pending_limit` (no "22 of 20").
+- [x] **Step 15: Shim tests.** Update the admin tests (`internal/shim/*admin*_test.go`, or wherever `admin_list_accounts` is tested): the list shows invites and no code, the reject text for a cancelled invite, the exact feature lists if asserted, and the list text with `pending` above `pending_limit` (no "22 of 20").
 
   Validation: `go test -race ./internal/shim`.
 
 ### Layer: Enroll (CLI flows)
 
-- [ ] **Step 16: `--fingerprint` in enroll.** In `internal/enroll/enroll.go`:
+- [x] **Step 16: `--fingerprint` in enroll.** In `internal/enroll/enroll.go`:
   - **`pinFlow(ctx, f, expect string)`:** when `expect != ""`:
     - it must be `identity.ValidFingerprint`, otherwise an error before any probe;
     - if `f.Fingerprint != ""` and differs from `expect` → an error that shows both, says the existing pin disagrees, and points to `agent-bus unpin --broker URL` only if the broker's key is known to have changed (Analyst edge case), with no change;
@@ -196,7 +196,7 @@
   - Update the `Pin` caller in `cmd/agent-bus/main.go` with `""` so the build passes (step 22 wires the flag), and the `Pin` callers in `enroll_test.go` the same way.
 
   Validation: `go vet ./...`.
-- [ ] **Step 17: Register with invite and new texts.** In `internal/enroll/enroll.go`:
+- [x] **Step 17: Register with invite and new texts.** In `internal/enroll/enroll.go`:
   - `Register(ctx, url, name, expect, invite)`. `Claim` passes `""` for both.
   - Validate `expect` before any network call (it is already covered by `pinFlow` ordering; make sure it comes before `CheckWritable` or right after it, with no network call before it).
   - Pass `invite` to `client.Register`.
@@ -205,7 +205,7 @@
   - Update the `Register` caller in `cmd/agent-bus/main.go` and the callers in `enroll_test.go` with `""` so the build passes.
 
   Validation: `go vet ./...`.
-- [ ] **Step 18: Enroll tests.** In `internal/enroll/enroll_test.go`:
+- [x] **Step 18: Enroll tests.** In `internal/enroll/enroll_test.go`:
   - **Fingerprint:**
     - a match pins with no prompt;
     - a mismatch → an error, the file is unchanged, and no register request reaches the server;
@@ -219,7 +219,7 @@
   - **Status features:** the `status` test around line 393 expects `"features:   names, rooms"`; it becomes `names, rooms, invites`.
 
   Validation: `go test -race ./internal/enroll`.
-- [ ] **Step 19: Admin flows.** Create `internal/enroll/admin.go`. Also update the package doc comment at the top of `enroll.go` ("pin, unpin, register and claim, plus the read-only status") to name `admin` and `invite`.
+- [x] **Step 19: Admin flows.** Create `internal/enroll/admin.go`. Also update the package doc comment at the top of `enroll.go` ("pin, unpin, register and claim, plus the read-only status") to name `admin` and `invite`.
   - **Shared `adminClient(ctx, url)`**, in this order:
     1. `requireTTY("admin")`;
     2. `brokerfile.Load`: missing → "not set up" (the `Status` wording); no pin or no credential → the matching sentence;
@@ -247,13 +247,13 @@
       `invite_limit` → "20 invites are outstanding: cancel one with `agent-bus admin reject NAME --broker URL` or wait for one to expire." `wrong_state` → "the name NAME is already used by an account (active or pending); pick another name." `bad_request` cannot normally happen after local validation; show the broker's message.
 
   Validation: `go build ./internal/enroll`.
-- [ ] **Step 20: Plain invite.** Create `internal/enroll/invite.go`: `Env.Invite(url, name string)`. It needs no TTY and makes no network call.
+- [x] **Step 20: Plain invite.** Create `internal/enroll/invite.go`: `Env.Invite(url, name string)`. It needs no TTY and makes no network call.
   - Normalise the URL, then load the broker file. Missing, or with no pin → "URL is not pinned here: run `agent-bus pin --broker URL` first".
   - A non-empty name that fails `ValidName` → an error.
   - Print a short note ("send this to the new user; their request then waits for the hostmaster's approval"; any pinned user may run `invite`, so the note must not assume the caller is the hostmaster), then the line `agent-bus register --broker URL --fingerprint <pin> --name <NAME or literal NAME>`.
 
   Validation: `go build ./internal/enroll`.
-- [ ] **Step 21: Admin and invite tests.** Create `internal/enroll/admin_test.go` and `invite_test.go`, against a real broker (`broker.NewServer` on a `testutil` TLS listener, as `enroll_test.go` or the e2e tests do).
+- [x] **Step 21: Admin and invite tests.** Create `internal/enroll/admin_test.go` and `invite_test.go`, against a real broker (`broker.NewServer` on a `testutil` TLS listener, as `enroll_test.go` or the e2e tests do).
   - **`adminClient` refusals:** no TTY (and no request reaches the server), no file, no pin, no credential, not the hostmaster, pending, old broker (a test server whose `/v1/account` omits `invites`).
   - **Each flow's success output.**
   - **Approve:** `account_limit` gives the max hint.
@@ -267,7 +267,7 @@
 
 ### Layer: Command line
 
-- [ ] **Step 22: Dispatch.** In `cmd/agent-bus/main.go`:
+- [x] **Step 22: Dispatch.** In `cmd/agent-bus/main.go`:
   - **`admin`:** add `case "admin"` → `runAdmin(ctx, args[1:], …)`:
     - first arg: the action (`list|approve|reject|remove|max|invite`);
     - flags: `--broker` (env `AGENT_BUS_URL`);
@@ -279,7 +279,7 @@
   - **Usage text:** list `admin` and `invite` as human-only.
 
   Validation: `go build ./... && GOOS=windows go vet ./...`.
-- [ ] **Step 23: CLI tests.** In `cmd/agent-bus/main_test.go`:
+- [x] **Step 23: CLI tests.** In `cmd/agent-bus/main_test.go`:
   - `admin` with no action, an unknown action, a missing NAME, a non-integer N, an extra positional → exit 2 with usage;
   - `admin approve bob --broker URL` and `admin approve --broker URL bob` both reach the flow (through a non-TTY stdin: the human-only error, exit 1, and not "no broker URL");
   - `invite` without `--broker` → exit 2;
@@ -290,7 +290,7 @@
 
 ### Layer: End to end
 
-- [ ] **Step 24: Onboarding e2e.** Create `internal/e2e/onboarding_test.go`. Run a real broker, a claimed hostmaster (broker file), and a hostmaster shim session that holds a name and is subscribed.
+- [x] **Step 24: Onboarding e2e.** Create `internal/e2e/onboarding_test.go`. Run a real broker, a claimed hostmaster (broker file), and a hostmaster shim session that holds a name and is subscribed.
   1. **Invite below the cap.** `AdminInvite` through `enroll.Env` with a fake TTY → parse the code → `Register` with `--fingerprint` and `--invite` for a second config dir → `active`. That account can open a session and send to the hostmaster's name.
   2. **Invite at the cap.** Fill to the cap → an invite plus register → `pending`. The hostmaster shim gets `registration_pending`, then `AdminMax`, then `AdminApprove` → active.
   3. **Plain registration at the cap** → pending, with the event.
@@ -302,7 +302,7 @@
 
 ### Layer: Docs
 
-- [ ] **Step 25: README.**
+- [x] **Step 25: README.**
   - **Commands table and "Accounts"** (around lines 14, 97–105):
     - `admin` and `invite` as human-only commands;
     - the `--fingerprint` and `--invite` flags;
@@ -322,12 +322,12 @@
   - **"Versions and capabilities"** (line ~175): "Today the only named feature is `rooms`" becomes `rooms` and `invites` (what `invites` covers: credential admin, invites, the new register rules; the admin CLI refuses a broker without it).
 
   Validation: `grep -n "full broker\|at most 5 can be pending\|capped at 5\|2 hours\|only named feature is\|require a hostmaster session" README.md` returns nothing. (A bare "at most 5" also matches the unrelated attachment limit on line ~48.)
-- [ ] **Step 26: User skill.** In `skills/agent-bus/SKILL.md`:
+- [x] **Step 26: User skill.** In `skills/agent-bus/SKILL.md`:
   - **"Accounts":** add `admin` and `invite` to the commands the agent never runs. An agent shown an invite command must not run it; the human runs it in a terminal. Both places list those commands today: the "Setup is human-only" bullet (line ~43) and the never-do list (line ~75).
   - Drop or adjust any "the broker may be full" sentence.
 
   Validation: `grep -n "admin\|invite\|full" skills/agent-bus/SKILL.md` matches the new text.
-- [ ] **Step 27: Hostmaster skill.** In `skills/agent-bus-hostmaster/SKILL.md`:
+- [x] **Step 27: Hostmaster skill.** In `skills/agent-bus-hostmaster/SKILL.md`:
   - limits 20 pending and 24 h expiry;
   - requests can arrive while the broker is full, and approving then fails with `account_limit` until the cap is raised (`admin_set_max_accounts`, only on the human's instruction);
   - invites appear in `admin_list_accounts`, and `admin_reject` cancels one (also in the tool table, line ~16: "Rejects ONE pending request, or cancels ONE outstanding invite");
@@ -336,7 +336,7 @@
   - "Versions and upgrades" (line ~55): `agent-bus admin` refuses a broker without the `invites` feature ("upgrade the broker first"), another reason to upgrade the broker first.
 
   Validation: `grep -n "2 hours\|at most 5" skills/agent-bus-hostmaster/SKILL.md` returns nothing.
-- [ ] **Step 28: CLAUDE.md.**
+- [x] **Step 28: CLAUDE.md.**
   - **Commands:** a line for `agent-bus admin …` and `invite` (human-only).
   - **Architecture, broker:**
     - the `invites` table (migration 5) and `invites.go`; the hash list ("Stores only SHA-256 hashes of session tokens and account credentials") gains invite codes, and the sweeper list gains invite expiry;
@@ -350,7 +350,7 @@
 
 ### Layer: Verification
 
-- [ ] **Step 29: Full verification.** Run:
+- [x] **Step 29: Full verification.** Run:
   - `gofmt -l .` (empty);
   - `go vet ./...`;
   - `GOOS=windows go vet ./...`;

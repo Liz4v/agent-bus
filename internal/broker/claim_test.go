@@ -70,12 +70,12 @@ func TestClaimWrongAndMissingIndistinguishable(t *testing.T) {
 	}
 
 	s, _ := openTestStore(t)
-	_, err1 := s.Register(bg, "alice", "")
-	_, err2 := s.Register(bg, "alice", "AAAAA-AAAAA-AAAAA-AAAAA")
+	_, err1 := s.Register(bg, "alice", "", "")
+	_, err2 := s.Register(bg, "alice", "AAAAA-AAAAA-AAAAA-AAAAA", "")
 	if _, _, err := s.IssueClaim(bg); err != nil {
 		t.Fatal(err)
 	}
-	_, err3 := s.Register(bg, "alice", "AAAAA-AAAAA-AAAAA-AAAAA")
+	_, err3 := s.Register(bg, "alice", "AAAAA-AAAAA-AAAAA-AAAAA", "")
 	for _, err := range []error{err1, err2, err3} {
 		if err != ErrRegistrationRefused {
 			t.Fatalf("got %v, want the generic refusal", err)

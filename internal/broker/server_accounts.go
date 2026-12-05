@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -29,6 +30,58 @@ func (s *Server) adminAuth(h adminHandler) http.HandlerFunc {
 	})
 }
 
+// adminAuthAny is adminAuth that also accepts the hostmaster's account
+// credential as the bearer, for the terminal CLI: no session is opened, so no
+// tracker entry, name or subscription is touched. A session token is tried
+// first and behaves exactly as under adminAuth, replaced-session answer
+// included. The handler gets session 0.
+func (s *Server) adminAuthAny(h adminHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := bearer(r)
+		if tok == "" {
+			s.writeErr(w, r, ErrUnauthorized)
+			return
+		}
+		id, err := s.store.SessionByToken(r.Context(), tok)
+		switch {
+		case err == nil:
+			s.tracker.Touch(id)
+			defer s.tracker.Touch(id)
+			name, host, err := s.store.SessionIdentity(r.Context(), id)
+			if err != nil {
+				s.writeErr(w, r, err)
+				return
+			}
+			if !host {
+				s.writeErr(w, r, ErrForbidden)
+				return
+			}
+			h(w, r, id, name)
+			return
+		case !errors.Is(err, ErrUnauthorized):
+			s.writeErr(w, r, err)
+			return
+		}
+		a, err := s.store.AccountByCredential(r.Context(), tok)
+		switch {
+		case errors.Is(err, ErrBadCredential):
+			// Neither lookup matched: the same 401 these routes always gave.
+			s.writeErr(w, r, ErrUnauthorized)
+			return
+		case err != nil:
+			s.writeErr(w, r, err)
+			return
+		case a.Status != protocol.AccountActive:
+			s.writeErr(w, r, statusErr(a.Status))
+			return
+		case !a.Hostmaster:
+			s.writeErr(w, r, ErrForbidden)
+			return
+		}
+		h(w, r, 0, a.Name)
+	}
+}
+
 func (s *Server) audit(action, target, actor string) {
 	s.log.Info("admin action", "action", action, "target", target, "actor", actor)
 }
@@ -45,7 +98,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	res, err := s.store.Register(r.Context(), req.Name, req.ClaimCode)
+	res, err := s.store.Register(r.Context(), req.Name, req.ClaimCode, req.Invite)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -113,18 +166,42 @@ func (s *Server) adminApprove(w http.ResponseWriter, r *http.Request, _ int64, a
 	s.writeJSON(w, http.StatusOK, protocol.ApproveResponse{Name: canonical, Status: protocol.AccountActive})
 }
 
+// adminInvite is POST /v1/admin/invite. decodeName reads the {name} body
+// itself, so the body is not decoded twice.
+func (s *Server) adminInvite(w http.ResponseWriter, r *http.Request, _ int64, actor string) {
+	name, ok := s.decodeName(w, r)
+	if !ok {
+		return
+	}
+	resp, replaced, err := s.store.CreateInvite(r.Context(), name)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	action := "invite"
+	if replaced {
+		action = "invite_replace"
+	}
+	s.audit(action, resp.Name, actor)
+	s.writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) adminReject(w http.ResponseWriter, r *http.Request, _ int64, actor string) {
 	name, ok := s.decodeName(w, r)
 	if !ok {
 		return
 	}
-	canonical, err := s.store.Reject(r.Context(), name)
+	canonical, status, err := s.store.Reject(r.Context(), name)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.audit("reject", canonical, actor)
-	w.WriteHeader(http.StatusNoContent)
+	action := "reject"
+	if status == protocol.InviteCancelled {
+		action = "invite_cancel"
+	}
+	s.audit(action, canonical, actor)
+	s.writeJSON(w, http.StatusOK, protocol.RejectResponse{Name: canonical, Status: status})
 }
 
 func (s *Server) adminRemove(w http.ResponseWriter, r *http.Request, _ int64, actor string) {

@@ -683,7 +683,7 @@ func TestRoomMigrationFromV3KeepsData(t *testing.T) {
 	enqueueText(t, s, a, "unread")
 	// Take the database back to version 3 by dropping the V4 objects.
 	for _, q := range []string{
-		"DROP TABLE replaced", "DROP TABLE room_posts", "DROP TABLE room_attachments", "DROP TABLE seats", "DROP TABLE rooms",
+		"DROP TABLE invites", "DROP TABLE replaced", "DROP TABLE room_posts", "DROP TABLE room_attachments", "DROP TABLE seats", "DROP TABLE rooms",
 		"ALTER TABLE inbox DROP COLUMN room_meta", "PRAGMA user_version = 3",
 	} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -698,7 +698,7 @@ func TestRoomMigrationFromV3KeepsData(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 4 {
+	if v != 5 {
 		t.Fatalf("user_version = %d", v)
 	}
 	r := sync0(t, s, a, protocol.SyncRequest{})
