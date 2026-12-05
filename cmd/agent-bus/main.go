@@ -456,7 +456,21 @@ actions:
   remove NAME          remove an active account (asks for yes)
   max N                set the limit on active accounts
   invite NAME          create an invite and print the register command for NAME
+
+NAME is taken as written even when it starts with '-' (admin reject -x);
+after --broker, write -- before such a NAME (admin reject --broker URL -- -x).
 `
+
+// isBrokerFlag reports whether arg is the admin commands' one flag, in any
+// of the forms Go's flag package accepts.
+func isBrokerFlag(arg string) bool {
+	for _, f := range []string{"-broker", "--broker"} {
+		if arg == f || strings.HasPrefix(arg, f+"=") {
+			return true
+		}
+	}
+	return false
+}
 
 // runAdmin is `agent-bus admin <action>`: the hostmaster's terminal commands.
 // Flags may come before or after the positional NAME or N.
@@ -478,13 +492,19 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	fs := flag.NewFlagSet("admin "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	brokerURL := fs.String("broker", "", brokerFlagHelp)
-	// Go's flag package stops at the first non-flag argument, so parse, take
-	// the one positional, and parse what follows it with the same FlagSet.
+	// A name may start with '-' (NamePattern allows it), so when the first
+	// argument is not --broker it is the positional, taken before any flag
+	// parsing: `admin reject -h` must reject the account "-h". Otherwise Go's
+	// flag package stops at the first non-flag argument, so parse, take the
+	// one positional, and parse what follows it with the same FlagSet.
+	positional, takenFirst := "", false
+	if needsArg && len(rest) > 0 && !isBrokerFlag(rest[0]) && rest[0] != "--" {
+		positional, rest, takenFirst = rest[0], rest[1:], true
+	}
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}
-	positional := ""
-	if fs.NArg() > 0 {
+	if !takenFirst && fs.NArg() > 0 {
 		positional = fs.Arg(0)
 		if err := fs.Parse(fs.Args()[1:]); err != nil {
 			return 2

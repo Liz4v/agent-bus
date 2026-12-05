@@ -34,7 +34,7 @@ Call `admin_subscribe` with `subscribed: true` to be woken when someone register
 
 A subscribed session's `wait` command stays armed even when it holds no name: run `wake_command`'s command in the background and re-run it after each wake, as in the `agent-bus` skill. The shim restores the subscription by itself after a dropped connection; a one-time notice says whether it did. If it could not (the account is no longer the hostmaster, or no longer active), tell the human.
 
-Limits: at most 20 requests can be pending, an unapproved request expires after 24 hours, and the default limit is 5 active accounts (including the hostmaster). A request can arrive while the broker is full of active accounts: it waits as pending, and approving it fails with `account_limit` until the limit is raised (`admin_set_max_accounts`, only on the human's instruction); lowering the limit never removes anyone.
+Limits: once 20 requests are pending, new requests without an invite are refused (an invited registration still arrives as pending when the broker is full), an unapproved request expires after 24 hours, and the default limit is 5 active accounts (including the hostmaster). A request can arrive while the broker is full of active accounts: it waits as pending, and approving it fails with `account_limit` until the limit is raised (`admin_set_max_accounts`, only on the human's instruction); lowering the limit never removes anyone.
 
 ## Invites
 

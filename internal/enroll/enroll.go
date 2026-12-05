@@ -365,6 +365,11 @@ func (e *Env) register(ctx context.Context, cmd, rawURL, name, expect, invite st
 		e.printf("You are the hostmaster of %s as %q. The admin tools appear after you restart Claude Code or Hermes.\n", url, res.Name)
 	case res.Status == protocol.AccountPending:
 		e.printf("Registered %q on %s. It is waiting for the hostmaster's approval; check with `agent-bus status --broker %s`, then restart your Claude Code or Hermes session.\n", res.Name, url, url)
+		if invite != "" {
+			// A pending result can't tell a full broker from one that
+			// ignored the invite (no invites feature), so name both.
+			e.printf("The invite did not activate the account: the broker is at its account limit, or it is too old to know invites. Either way the hostmaster can approve the request.\n")
+		}
 	default:
 		e.printf("Registered %q on %s; the account is active. Restart your Claude Code or Hermes session.\n", res.Name, url)
 	}

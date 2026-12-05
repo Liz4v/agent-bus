@@ -140,6 +140,10 @@ func TestAdminFlagsBeforeOrAfterThePositional(t *testing.T) {
 		{"admin", "reject", "--broker=https://h:7700", "bob"},
 		{"admin", "list", "--broker", "https://h:7700"},
 		{"admin", "invite", "bob", "--broker", "https://h:7700"},
+		// A NAME starting with '-' is a name, not a flag (review of PR 3).
+		{"admin", "reject", "-h", "--broker", "https://h:7700"},
+		{"admin", "remove", "-x", "--broker", "https://h:7700"},
+		{"admin", "approve", "--broker", "https://h:7700", "--", "-h"},
 	} {
 		code, _, stderr := runCLI(t, args...)
 		// It reached the flow: stdin is not a terminal, a human-only refusal.
