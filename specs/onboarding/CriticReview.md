@@ -2,6 +2,46 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 3 — 2026-12-04
+
+**Summary:** Rounds 1–2 hold. Re-verified against the code: `Store.Register` (cap block, claim branch, post-commit log), `Reject`/`ListAccounts`/`accountByName`, `AccountByCredential` (retired outcomes, lazy expiry), `SessionByToken` (returns `ErrSessionReplaced` itself), `writeErr`, `decodeName`, `audit`, `migrate` (early return at `v >= 4`), `Store.update` and the DSN (`_txlock=immediate`, `busy_timeout`), `client.send` (204 handling), `AccountStatus`/`checkBuild`, `SetBuild` (`/v1/account` always carries `b.features`), `declareFeatures` (unknown declared features are fine, so adding `invites` to `protocol.Features` breaks no old broker), `identity.FingerprintSPKI`/`client.Probe` (the `SHA256:` + `RawStdEncoding` form `ValidFingerprint` checks), `secret.NewToken` (256 bits), the enroll `newFixture` (real broker on a `testutil` TLS server) and `runEnroll`. Every caller of `Store.Register`, `client.Register`, `Store.Reject` and `client.Reject` is named in steps 6, 7 and 12; the two unnamed `Store.Reject` callers (`enroll_test.go:251`, `shim/session_test.go:386`) are bare call statements, which still compile with three results. No blockers. Two warnings: step 9 told the coder to decode `InviteRequest` and then call `decodeName`, which reads the body again (always 400); and `CreateInvite` skipped the lazy pending expiry, so an unswept expired request would block an invite as "name in use". Data integrity: the round 1 residual risk on concurrent use of one code is settled: transactions take the write lock at `BEGIN` (`_txlock=immediate`), so the second registration sees the name taken. Security: none found. Scope: none found. Testing: none beyond the step 18 prompt test. No user decisions are needed.
+
+### Carried over from Round 2
+None (round 2 left no open decisions).
+
+### Blockers (applied)
+None.
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Verification (patterns) | Step 9's `adminInvite` said "decode `InviteRequest`; validate the name with the existing `decodeName`". `decodeName` (`server_accounts.go`) decodes the body itself as `AdminNameRequest`; a second decode of the consumed body returns EOF, so every invite request would get 400 "malformed JSON body". | tasks.md step 9 (use `decodeName` only), step 1 (`type InviteRequest = AdminNameRequest`); Architect.md *Files to Modify* (protocol row) |
+| W2 | Data integrity / correctness | `CreateInvite` checked "an existing account row with that name key" without the lazy pending expiry that `Register`, `Approve`, `Reject` and `ListAccounts` all run first. A pending request past 24 h that the sweeper hasn't reached yet would make `admin invite` refuse with "name in use". | tasks.md step 5 (`tx.expirePending()` first) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Consistency (text) | `pinFlow` is shared with `claim`, so the new TOFU line "ask the hostmaster for an invite command" would be shown to the person claiming the hostmaster account. Analyst names `register` and `pin` only; Delta named `claim` too. | tasks.md steps 16 and 18; Delta.md (TOFU prompt bullet) |
+| N2 | Parallelisation | Step 19 edits the package doc comment in `enroll.go`, but the file lock listed only steps 12, 16 and 17. | Architect.md *File locks* |
+| N3 | Docs | The hostmaster skill's "Versions and upgrades" says to upgrade the broker first but only mentions rooms; the admin CLI now also refuses a broker without `invites`. | tasks.md step 27 |
+| N4 | Correctness (text) | Step 17's refusal text mentions "the invite may be wrong, used or expired" even when no `--invite` was given. | Skipped: the sentence says "may", stays true, and one fixed text keeps the refusal uniform. |
+| N5 | Correctness (UX) | An old (pre-change) hostmaster shim on a new broker reports `admin_reject` of an invite-only name as "Rejected the request", and its list text can read "22 of 20 pending requests allowed". | Skipped: cosmetic, harmless, and fixed by upgrading the shim; the broker does the right thing. |
+
+### Decisions (for the user)
+None.
+
+### Overrides earlier rounds
+- none
+
+### Residual risks (couldn't be verified offline)
+- Round 1's concurrent-invite risk is resolved (see summary); the e2e enroll-with-fake-TTY wiring (step 24) stays untested until written.
+- An invite prints the URL from the hostmaster's own broker file. A hostmaster who set up with a URL only they can reach (for example a local address on the broker host) would hand out an unusable command. The README's setup tells the hostmaster to claim from their own machine with the public `broker-host` URL, so this is unlikely; worth a sentence in step 25 if it shows up in testing.
+
+### Verdict
+Approved
+
+---
+
 ## Round 2 — 2026-12-04
 
 **Summary:** Round 1's fixes hold: the claim clears its invite before the reservation check, the refusal message and post-commit log are covered, and the flag re-parse fixes the positional order. Re-verified against the code: `Store.Register`, `SessionByToken` (returns `ErrSessionReplaced` itself), `AccountByCredential`, `migrate` (early return at `v >= 4`), `Sweep`, `client.send`, `SetBuild` (default `dev` build in `NewServer`, so `/v1/account` always lists features), the enroll `fixture`, the e2e harness and `identity.FingerprintSPKI` all match the plan. One blocker in a direction round 1 didn't check: a **new** client on an **old** broker. `client.Reject` gains a decoded response, but an old broker answers reject with an empty 204, and `client.send` still unmarshals the empty body into a non-nil `out`, so a new hostmaster shim would report a failed reject after the reject happened. Warnings: the signature changes in steps 6, 7, 12, 16 and 17 reach test files in five packages and `cmd/agent-bus/main.go`, which the steps didn't name and whose `go build` validations don't compile; the feature-list expectations in `e2e/negotiate_test.go`, `enroll_test.go` and `server_negotiate_test.go` were missed (step 2's grep finds none of them); and two README sections (the agent workflow's never-run list and the hostmaster paragraph) weren't in step 25. Data integrity: none new (migration and rollback re-checked). Security: none beyond keeping the unknown-bearer answer identical (N1). Scope: none found. No user decisions are needed.

@@ -22,7 +22,7 @@
 - **The client's refusal text on `register`:**
   - **Before:** "the name may be taken or the broker may be full".
   - **After:** wording that is true for both old and new brokers and doesn't claim fullness as the cause.
-- **The trust-on-first-use prompt in `register`, `claim` and `pin`:** it still asks you to compare the fingerprint with `sudo agent-bus broker fingerprint`. It now also mentions asking the hostmaster for an invite command that carries the fingerprint.
+- **The trust-on-first-use prompt in `register`, `claim` and `pin`:** it still asks you to compare the fingerprint with `sudo agent-bus broker fingerprint`. In `register` and `pin` it now also mentions asking the hostmaster for an invite command that carries the fingerprint (not in `claim`, whose user is the hostmaster; critic round 3).
 - **Hostmaster skill, admin tool texts and README limits:** "at most 5 pending" and "expires after 2 hours" become 20 and 24 hours. The hostmaster skill notes that a request can arrive while the broker is full, and that approval needs the cap raised first. It also mentions the terminal alternative (`agent-bus admin …`), which is for the human only.
 - **Security model:** the flood-protection sentence now states the pending cap of 20 and the 24-hour expiry. The trust-on-first-use paragraph describes the `--fingerprint` exact-match route.
 - **Register request:** it gains an optional invite code. The uniform refusal now also covers a wrong, expired or used invite code, and a name reserved by an invite.

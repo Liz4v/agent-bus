@@ -10,7 +10,7 @@
   - `PendingLimit = 20`, `PendingExpiry = 24 * time.Hour`;
   - new `InviteLimit = 20`, `InviteExpiry = 24 * time.Hour`;
   - `RegisterRequest.Invite string \`json:"invite,omitempty"\``;
-  - `InviteRequest{Name}`, `InviteResponse{Name, Code, ExpiresAt int64}`;
+  - `type InviteRequest = AdminNameRequest` (the broker reads it with `decodeName`, step 9), `InviteResponse{Name, Code, ExpiresAt int64}`;
   - `InviteInfo{Name, CreatedAt, ExpiresAt}`;
   - `ListAccountsResponse.Invites []InviteInfo` (always non-nil from the broker) and `.InviteLimit int`;
   - `RejectResponse{Name, Status}`;
@@ -50,6 +50,7 @@
 - [ ] **Step 5: Invite store methods.** Create `internal/broker/invites.go`:
   - `(s *Store) CreateInvite(ctx, name) (resp protocol.InviteResponse, replaced bool, err error)` (`replaced` is true when an unexpired invite for that name key was overwritten, for the audit line):
     - an invalid name → `ErrBadRequest`-style 400;
+    - run `tx.expirePending()` first in the same transaction (as `Register`, `Approve`, `Reject` and `ListAccounts` do), so a pending request past its 24 h that the sweeper hasn't reached yet doesn't block the invite as "name in use" (critic round 3);
     - an existing account row with that name key, in any status in `accounts` → `errWrongState("an account named X exists")`;
     - count the unexpired invites other than this name key; at or above `InviteLimit` → a new 409 `invite_limit` error, declared next to `ErrAccountLimit`;
     - otherwise upsert (`INSERT … ON CONFLICT(name_key) DO UPDATE`) with a `secret.NewToken()` code, store `secret.Hash`, and return the code once.
@@ -97,8 +98,7 @@
     - if `AccountByCredential` returns `ErrBadCredential` (neither lookup matched) → write `ErrUnauthorized`, today's answer on these routes, not `ErrBadCredential` ("unknown credential"), so a shim whose session ended sees exactly the same 401 as before.
     - Any other error → `writeErr`.
   - **`adminInvite`:**
-    - decode `InviteRequest`;
-    - validate the name with the existing `decodeName` (400 `bad_request`), then `store.CreateInvite`;
+    - read and validate the name with the existing `decodeName` (400 `bad_request`), then `store.CreateInvite`. `decodeName` reads the body itself (as `AdminNameRequest`, the same `{name}` shape), so do **not** decode `InviteRequest` first: a second decode of the consumed body fails with 400 "malformed JSON body" (critic round 3). `protocol.InviteRequest` is an alias of `AdminNameRequest` (step 1);
     - `audit("invite", name, actor)`, or `audit("invite_replace", name, actor)` when `replaced`;
     - 200 with `InviteResponse`.
   - **`adminReject`:** 200 `RejectResponse`, audited `reject` or `invite_cancel`.
@@ -192,7 +192,7 @@
     - otherwise probe; on a mismatch → an error that shows both values, saves nothing, and says the broker may be impersonated or the invite outdated, ask the hostmaster;
     - on a match → set it without the prompt and print "Fingerprint matches the invite."
   - **`Pin(ctx, url, expect)`:** apply the same checks. An already-pinned file whose pin equals `expect` → "already pinned".
-  - **TOFU prompt:** add the line "Or ask the hostmaster for an invite command: it carries the fingerprint and checks it for you."
+  - **TOFU prompt:** add the line "Or ask the hostmaster for an invite command: it carries the fingerprint and checks it for you." for `register` and `pin` only, not for `claim`: the person claiming is the hostmaster (pass the command name, or a flag, to `pinFlow`; critic round 3).
   - Update the `Pin` caller in `cmd/agent-bus/main.go` with `""` so the build passes (step 22 wires the flag), and the `Pin` callers in `enroll_test.go` the same way.
 
   Validation: `go vet ./...`.
@@ -214,7 +214,7 @@
     - already pinned and equal → proceeds.
   - **`pin --fingerprint`:** matching, mismatching, and already pinned and equal.
   - **Invite and refusal texts:** an invite code reaches the server, the active text, the new refusal text.
-  - **TOFU prompt** includes the invite line.
+  - **TOFU prompt** includes the invite line for `register` and `pin`, and not for `claim`.
   - **Rewrite** any test that asserted "broker may be full" (around line 197).
   - **Status features:** the `status` test around line 393 expects `"features:   names, rooms"`; it becomes `names, rooms, invites`.
 
@@ -332,7 +332,8 @@
   - requests can arrive while the broker is full, and approving then fails with `account_limit` until the cap is raised (`admin_set_max_accounts`, only on the human's instruction);
   - invites appear in `admin_list_accounts`, and `admin_reject` cancels one (also in the tool table, line ~16: "Rejects ONE pending request, or cancels ONE outstanding invite");
   - the human can do all of this in a terminal with `agent-bus admin …` and create invites with `agent-bus admin invite NAME`. The agent never runs these and never asks for an invite code. Add `admin` and `invite` to rule 5's list of commands the agent never runs (line ~29);
-  - "Unattended hostmasters" (line ~45): "it expires after 2 hours" becomes 24 hours.
+  - "Unattended hostmasters" (line ~45): "it expires after 2 hours" becomes 24 hours;
+  - "Versions and upgrades" (line ~55): `agent-bus admin` refuses a broker without the `invites` feature ("upgrade the broker first"), another reason to upgrade the broker first.
 
   Validation: `grep -n "2 hours\|at most 5" skills/agent-bus-hostmaster/SKILL.md` returns nothing.
 - [ ] **Step 28: CLAUDE.md.**

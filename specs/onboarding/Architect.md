@@ -106,7 +106,7 @@ Accounts, sessions and messages are untouched.
 
 | File | Change |
 |---|---|
-| `internal/protocol/accounts.go` | `PendingLimit = 20`, `PendingExpiry = 24h`, new `InviteLimit = 20` and `InviteExpiry = 24h`; `RegisterRequest.Invite`; `InviteRequest` and `InviteResponse`; `InviteInfo`; `ListAccountsResponse.Invites` and `InviteLimit`; `RejectResponse`; `CodeInviteLimit`; `InviteCancelled` |
+| `internal/protocol/accounts.go` | `PendingLimit = 20`, `PendingExpiry = 24h`, new `InviteLimit = 20` and `InviteExpiry = 24h`; `RegisterRequest.Invite`; `InviteRequest` (an alias of `AdminNameRequest`) and `InviteResponse`; `InviteInfo`; `ListAccountsResponse.Invites` and `InviteLimit`; `RejectResponse`; `CodeInviteLimit`; `InviteCancelled` |
 | `internal/protocol/features.go` | `FeatureInvites = "invites"`; `Features = {rooms, invites}` |
 | `internal/identity/identity.go` | `ValidFingerprint(s) bool`: the `SHA256:` prefix plus unpadded standard base64 that decodes to 32 bytes |
 | `internal/broker/store.go` | `schemaV5` and the restructured `migrate` |
@@ -146,7 +146,7 @@ Accounts, sessions and messages are untouched.
   - `internal/shim/admin.go`: step 12 (caller update) and step 14.
   - Signature changes reach test files in other packages (critic round 2): step 6 edits `internal/shim/{admin,session,wake}_test.go`, `internal/client/client_test.go` and `internal/e2e/e2e_test.go`; step 12 edits `internal/client/{accounts,tls}_test.go`, `internal/shim/admin_test.go` and `internal/e2e/e2e_test.go`; steps 16 and 17 edit `cmd/agent-bus/main.go` (caller update) and `internal/enroll/enroll_test.go`. Steps 15, 18, 22 and 24 come after them. These steps validate with `go vet ./...`, which compiles the tests.
   - `internal/client/client.go`: step 12.
-  - `internal/enroll/enroll.go`: step 12 (caller update), then steps 16 and 17. Do these in sequence.
+  - `internal/enroll/enroll.go`: step 12 (caller update), then steps 16 and 17, then step 19 (the package doc comment). Do these in sequence.
   - `internal/enroll/enroll_test.go`: steps 16 and 17 (caller updates), then 18.
   - `cmd/agent-bus/main.go`: steps 16 and 17 (caller updates), then 22.
 
