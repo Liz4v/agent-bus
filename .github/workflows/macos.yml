@@ -72,9 +72,10 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: agent-bus-macos-${{ github.run_id }}
-          # Keep the runner's own DNS and routes: the tailnet's DNS or subnet
-          # routes must not cut the runner off from GitHub.
-          args: --accept-dns=false --accept-routes=false
+          # Keep the runner's own DNS (the tailnet's must not cut the runner
+          # off from GitHub). The action always adds --accept-routes, so
+          # session.sh turns routes off with `tailscale set`.
+          args: --accept-dns=false
       - name: open SSH session
         id: session
         if: "!cancelled() && steps.want.outputs.open == 'true'"

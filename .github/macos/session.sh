@@ -28,6 +28,9 @@ connections() { netstat -anp tcp | awk -v p=".$port" '$6 == "ESTABLISHED" && sub
 
 start() {
   local ip
+  # The action forces --accept-routes; the tailnet's subnet routes have no
+  # business on this runner.
+  sudo tailscale set --accept-routes=false --accept-dns=false
   ip=$(tailscale ip -4 | head -1)
   [ -n "$ip" ] || { log "no tailnet address"; exit 1; }
   mkdir -p "$dir"
