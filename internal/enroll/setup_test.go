@@ -343,30 +343,30 @@ func TestSetupDefaultBrokerNoteGoesToStderr(t *testing.T) {
 	}
 }
 
-func TestSetupReplacesAnEntryAndKeepsItsEnvValuesPrivate(t *testing.T) {
+// An old entry with env values is not handed to the claude CLI: add-json takes
+// the whole entry as an argument, which other local users can read in the
+// process list. Setup leaves it alone and prints the commands.
+func TestSetupDoesNotPutEnvValuesInTheCLIArguments(t *testing.T) {
 	f := newSetupFx(t, "yes\n")
 	f.broker(setupURL, true, true, false)
 	f.claudeJSON(`{"mcpServers":{"agent-bus":{"type":"stdio","command":"/old/agent-bus","args":["shim","--broker","https://old.example:7700"],"env":{"AGENT_BUS_URL":"https://old.example:7700","EXTRA_TOKEN":"` + envSecret + `"}}}}`)
-	if err := f.setup(); err != nil {
-		t.Fatalf("%v\n%s", err, f.allOutput())
+	err := f.setup()
+	var pe *PartialError
+	if !errors.As(err, &pe) || len(pe.Failures) != 1 || pe.Failures[0].Step != "MCP server" {
+		t.Fatalf("err = %v\n%s", err, f.allOutput())
 	}
-	calls := f.mcpCalls()
-	if len(calls) != 2 || calls[0] != "mcp remove agent-bus --scope user" || !strings.HasPrefix(calls[1], "mcp add-json") {
-		t.Fatalf("calls: %v", calls)
+	if calls := f.mcpCalls(); len(calls) != 0 {
+		t.Errorf("the claude CLI was run: %v", calls)
 	}
-	srv := f.registered()
-	if srv.Command != f.written() || srv.Env["EXTRA_TOKEN"] != envSecret {
-		t.Errorf("the extra env was lost: %+v", srv)
-	}
-	if _, ok := srv.Env["AGENT_BUS_URL"]; ok {
-		t.Error("AGENT_BUS_URL was kept")
+	if srv := f.registered(); srv.Command != "/old/agent-bus" {
+		t.Errorf("the old entry was changed: %+v", srv)
 	}
 	out := f.allOutput()
 	if strings.Contains(out, envSecret) {
 		t.Fatalf("an env value was printed:\n%s", out)
 	}
-	if !strings.Contains(out, "EXTRA_TOKEN") || !strings.Contains(out, "/old/agent-bus") {
-		t.Errorf("the plan should name the env and the old command:\n%s", out)
+	if !strings.Contains(out, "EXTRA_TOKEN") || !strings.Contains(out, "/old/agent-bus") || !strings.Contains(out, "claude mcp remove agent-bus --scope user") {
+		t.Errorf("the plan and the manual commands should name the env and the old command:\n%s", out)
 	}
 }
 
@@ -400,8 +400,26 @@ func TestSetupWithoutTheCLIPrintsTheManualCommand(t *testing.T) {
 	if claudecfg.InspectSkill(f.env.Claude.Skills(), "agent-bus").Status != claudecfg.SkillOurs {
 		t.Error("skill not written")
 	}
-	if !strings.Contains(out, "needs Claude Code "+claudecfg.ExecHooksMin+" or later") {
-		t.Errorf("no minimum-version line:\n%s", out)
+	// the version is unknown: the shell form, which every version runs
+	hooks, _ := claudecfg.FindStopHooks([]byte(f.settings()))
+	if len(hooks) != 1 || hooks[0].Exec || !strings.Contains(f.settings(), "hook stop") || strings.Contains(f.settings(), `"args"`) {
+		t.Errorf("an unknown Claude Code version should get the shell form: %s", f.settings())
+	}
+	if !strings.Contains(out, "shell form") {
+		t.Errorf("the plan should say why:\n%s", out)
+	}
+}
+
+// With no readable version an existing handler stays as it is, exec form too.
+func TestSetupKeepsAnExistingHookWhenTheVersionIsUnknown(t *testing.T) {
+	f := newSetupFx(t, "yes\n")
+	f.version = ""
+	f.broker(setupURL, true, true, false)
+	existing := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agent-bus hook stop"}]}]}}`
+	mustWrite(t, f.env.Claude.UserSettings(), existing, 0o600)
+	_ = f.setup()
+	if f.settings() != existing {
+		t.Errorf("the existing hook was rewritten: %s", f.settings())
 	}
 }
 
@@ -418,6 +436,9 @@ func TestSetupRefusesTheExecHookOnAnOldClaudeCode(t *testing.T) {
 	}
 	if !strings.Contains(pe.Failures[0].Fix, "update Claude Code to "+claudecfg.ExecHooksMin) {
 		t.Errorf("fix: %s", pe.Failures[0].Fix)
+	}
+	if out := f.allOutput(); !strings.Contains(out, "Stop hook:   not changed") || strings.Contains(out, "Stop hook:   updated") {
+		t.Errorf("the plan promised a change that does not run:\n%s", out)
 	}
 	if f.settings() != existing {
 		t.Errorf("the existing hook was touched: %s", f.settings())
@@ -461,6 +482,24 @@ func TestSetupReportsAFailedMCPAdd(t *testing.T) {
 	}
 	if !strings.Contains(pe.Failures[0].Err.Error(), "add failed") {
 		t.Errorf("the CLI's message is lost: %v", pe.Failures[0].Err)
+	}
+}
+
+// A failed add after a successful remove: the old entry is gone, and the fix
+// must not start with a remove that now fails.
+func TestSetupFixAfterRemoveNamesNoRemove(t *testing.T) {
+	f := newSetupFx(t, "yes\n")
+	f.broker(setupURL, true, true, false)
+	f.claudeJSON(`{"mcpServers":{"agent-bus":{"type":"stdio","command":"/old/agent-bus","args":["shim"]}}}`)
+	f.failAdd = errors.New("exit status 1")
+	err := f.setup()
+	var pe *PartialError
+	if !errors.As(err, &pe) || len(pe.Failures) != 1 {
+		t.Fatalf("err = %v", err)
+	}
+	fix := pe.Failures[0].Fix
+	if strings.Contains(fix, "mcp remove") || !strings.Contains(fix, "already removed") || !strings.Contains(fix, "claude mcp add --scope user agent-bus") {
+		t.Errorf("fix: %s", fix)
 	}
 }
 

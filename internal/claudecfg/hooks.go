@@ -131,17 +131,39 @@ func wantedHandler(exe string) map[string]any {
 	return map[string]any{"type": "command", "command": exe, "args": []any{"hook", "stop"}, "timeout": float64(StopHookTimeout)}
 }
 
+// ShellHookCommand is the shell string of the shell-form handler for exe.
+func ShellHookCommand(exe string) string { return ShellQuote(exe) + " hook stop" }
+
+func wantedShellHandler(exe string) map[string]any {
+	return map[string]any{"type": "command", "command": ShellHookCommand(exe), "timeout": float64(StopHookTimeout)}
+}
+
 // ApplyStopHook makes hooks.Stop hold exactly one agent-bus handler, the exec
 // form for exe: the first recognised handler is replaced in place, further
 // ones are removed (and a group left empty with them), and with none a new
 // group is appended. When nothing needs to change the input bytes come back
 // as they are.
 func ApplyStopHook(settings []byte, exe string) (out []byte, change string, err error) {
+	return applyStopHook(settings, exe, false)
+}
+
+// ApplyStopHookShell is ApplyStopHook for a Claude Code whose version is not
+// known: an older one runs an exec-form handler without its arguments, so a
+// new handler is the shell form (which every version runs), and an existing
+// handler, in either form, is kept as it is. Duplicates are still dropped.
+func ApplyStopHookShell(settings []byte, exe string) (out []byte, change string, err error) {
+	return applyStopHook(settings, exe, true)
+}
+
+func applyStopHook(settings []byte, exe string, shellForm bool) (out []byte, change string, err error) {
 	root, hooks, groups, err := loadStop(settings)
 	if err != nil {
 		return nil, "", err
 	}
 	wanted := wantedHandler(exe)
+	if shellForm {
+		wanted = wantedShellHandler(exe)
+	}
 	wantedRaw, err := Marshal(wanted)
 	if err != nil {
 		return nil, "", err
@@ -168,6 +190,10 @@ func ApplyStopHook(settings []byte, exe string) (out []byte, change string, err 
 				continue
 			}
 			found = true
+			if shellForm { // version unknown: keep what is there
+				kept = append(kept, h)
+				continue
+			}
 			var cur map[string]any
 			if json.Unmarshal(h, &cur) != nil || !reflect.DeepEqual(cur, wanted) {
 				changed = true

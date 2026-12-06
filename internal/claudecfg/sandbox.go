@@ -44,8 +44,10 @@ type sandboxSettings struct {
 // lists are joined. goos is runtime.GOOS; wakeDir is the directory of the
 // wake socket; waitPattern is the excludedCommands entry that would allow the
 // wait command, `<exe> wait --socket *`, with <exe> quoted as wake_command
-// quotes it.
-func Sandbox(settingsPaths []string, goos, wakeDir, waitPattern string) SandboxState {
+// quotes it. altPatterns are other spellings of that entry (the binary's path
+// before its symlinks are resolved, which is what wake_command prints when the
+// shim was started through a link): an entry matching any of them counts.
+func Sandbox(settingsPaths []string, goos, wakeDir, waitPattern string, altPatterns ...string) SandboxState {
 	if goos == "windows" {
 		return SandboxState{Skipped: true}
 	}
@@ -80,7 +82,7 @@ func Sandbox(settingsPaths []string, goos, wakeDir, waitPattern string) SandboxS
 	case goos == "darwin" && socketsCover(sockets, wakeDir, goos):
 		st.AllowedBy = "allowUnixSockets"
 		return st
-	case excludedCovers(excluded, wakeDir, waitPattern):
+	case excludedCovers(excluded, wakeDir, append([]string{waitPattern}, altPatterns...)...):
 		st.AllowedBy = "excludedCommands"
 		return st
 	}
@@ -100,7 +102,7 @@ func Sandbox(settingsPaths []string, goos, wakeDir, waitPattern string) SandboxS
 		st.Fixes = append(st.Fixes, fmt.Sprintf(`"sandbox": {"network": {"allowUnixSockets": [%s]}}`, jsonString(resolved(wakeDir))))
 	}
 	st.Fixes = append(st.Fixes, `"sandbox": {"network": {"allowAllUnixSockets": true}} (this also opens other sockets)`)
-	st.Note = "put the entry in the user settings"
+	st.Note = "an excludedCommands entry matches the command text literally, so it must name the path wake_command prints, even when that is a symlink; put the entry in the user settings"
 	if userFile != "" {
 		st.Note += " (" + userFile + ")"
 	}
@@ -173,7 +175,16 @@ func socketsCover(entries []string, wakeDir, goos string) bool {
 // excludedCovers reports whether an excludedCommands entry matches the wait
 // command. Entries follow the Bash(...) rule syntax: with no wildcard the
 // entry must equal the whole command, and * matches any text.
-func excludedCovers(entries []string, wakeDir, waitPattern string) bool {
+func excludedCovers(entries []string, wakeDir string, waitPatterns ...string) bool {
+	for _, wp := range waitPatterns {
+		if excludedCoversOne(entries, wakeDir, wp) {
+			return true
+		}
+	}
+	return false
+}
+
+func excludedCoversOne(entries []string, wakeDir, waitPattern string) bool {
 	sample := strings.TrimSuffix(waitPattern, " *") + " " + filepath.Join(wakeDir, "agent-bus-0.sock")
 	for _, e := range entries {
 		e = strings.TrimSpace(e)

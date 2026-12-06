@@ -114,7 +114,12 @@ cleanup() {
 	rm -rf "$tmp"
 	[ -z "$new" ] || rm -f "$new"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+# A trap replaces the default action of a signal, so the script would carry on
+# after Ctrl-C: end it, and let the EXIT trap clean up.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # --- download and verify ---------------------------------------------------
 say "Downloading $asset${version:+ $version}..."

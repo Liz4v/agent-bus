@@ -274,6 +274,22 @@ func (e *Env) buildPlan(ctx context.Context, url string, f brokerfile.File) (*se
 	}
 	p.wantedJSON = string(raw)
 
+	// The Claude Code version gates the exec-form hook (D6): only a version
+	// known to be at least ExecHooksMin gets it; with an unknown version the
+	// shell form, which every version runs, is written (or the handler already
+	// there is kept).
+	p.claude, p.claudeOK = e.claudeCLI()
+	execOK := false
+	if p.claudeOK {
+		if v, ok := claudecfg.ClaudeVersion(ctx, e.run, p.claude); ok {
+			p.claudeVer, p.verKnown = v, true
+			if atLeast, ok := claudecfg.VersionAtLeast(v, claudecfg.ExecHooksMin); ok {
+				execOK, p.hookTooOld = atLeast, !atLeast
+			}
+		}
+	}
+	p.verUnknown = !execOK && !p.hookTooOld
+
 	// The Stop hook.
 	p.settings = e.Claude.UserSettings()
 	data, err := os.ReadFile(p.settings)
@@ -281,21 +297,17 @@ func (e *Env) buildPlan(ctx context.Context, url string, f brokerfile.File) (*se
 		p.hookErr = err
 	} else {
 		p.settingsData = data
-		p.hookOut, p.hookChange, p.hookErr = claudecfg.ApplyStopHook(data, exe)
-	}
-	p.hookSnippet = fmt.Sprintf(`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": %s, "args": ["hook", "stop"], "timeout": %d}]}]}}`, jsonQuote(exe), claudecfg.StopHookTimeout)
-
-	// The Claude Code version gates the exec-form hook (D6).
-	p.claude, p.claudeOK = e.claudeCLI()
-	if p.claudeOK {
-		if v, ok := claudecfg.ClaudeVersion(ctx, e.run, p.claude); ok {
-			p.claudeVer, p.verKnown = v, true
-			if atLeast, ok := claudecfg.VersionAtLeast(v, claudecfg.ExecHooksMin); ok && !atLeast {
-				p.hookTooOld = true
-			}
+		if p.verUnknown {
+			p.hookOut, p.hookChange, p.hookErr = claudecfg.ApplyStopHookShell(data, exe)
+		} else {
+			p.hookOut, p.hookChange, p.hookErr = claudecfg.ApplyStopHook(data, exe)
 		}
 	}
-	p.verUnknown = !p.verKnown
+	if p.verUnknown {
+		p.hookSnippet = fmt.Sprintf(`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": %s, "timeout": %d}]}]}}`, jsonQuote(claudecfg.ShellHookCommand(exe)), claudecfg.StopHookTimeout)
+	} else {
+		p.hookSnippet = fmt.Sprintf(`{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": %s, "args": ["hook", "stop"], "timeout": %d}]}]}}`, jsonQuote(exe), claudecfg.StopHookTimeout)
+	}
 
 	// The skills.
 	for _, name := range skills.Names() {
@@ -354,7 +366,7 @@ func (e *Env) printPlan(p *setupPlan) (changes bool) {
 		changes = true
 	}
 	if len(p.extraEnvKey) > 0 {
-		e.printf("               its env entries (%s) are kept; values are not shown\n", strings.Join(p.extraEnvKey, ", "))
+		e.printf("               its env entries (%s) would show in the process list while the claude command runs, so setup will print the commands instead of running them; values are not shown\n", strings.Join(p.extraEnvKey, ", "))
 	}
 	for _, o := range p.others {
 		e.printf("  Also found:  %s-scope agent-bus entry %q in %s (not changed by setup)\n", o.Scope, o.Name, o.File)
@@ -368,6 +380,12 @@ func (e *Env) printPlan(p *setupPlan) (changes bool) {
 		changes = true
 	case p.hookChange == claudecfg.ChangeNone:
 		e.printf("  Stop hook:   already up to date in %s\n", p.settings)
+	case p.hookTooOld:
+		e.printf("  Stop hook:   not changed: Claude Code %s is older than %s, which first ran hooks in exec form (setup will say what to do)\n", p.claudeVer, claudecfg.ExecHooksMin)
+		changes = true
+	case p.verUnknown:
+		e.printf("  Stop hook:   %s in %s in the shell form, because setup could not read the Claude Code version (a timestamped backup is written first)\n", p.hookChange, p.settings)
+		changes = true
 	default:
 		e.printf("  Stop hook:   %s in %s (a timestamped backup is written first)\n", p.hookChange, p.settings)
 		changes = true
@@ -446,9 +464,6 @@ func (e *Env) applyHook(p *setupPlan) *StepFailure {
 		e.printf("backed up %s to %s\n", res.Path, res.Backup)
 	}
 	e.printf("%s the Stop hook in %s\n", capitalise(p.hookChange), res.Path)
-	if p.verUnknown {
-		e.printf("note: the Stop hook needs Claude Code %s or later (setup could not read the version)\n", claudecfg.ExecHooksMin)
-	}
 	return nil
 }
 
@@ -475,13 +490,23 @@ func (e *Env) applyMCP(ctx context.Context, p *setupPlan) *StepFailure {
 		return &StepFailure{Step: step, Err: errors.New("the claude command was not found, so Claude Code's own CLI could not register the server"),
 			Fix: "run this yourself:\n" + manual}
 	}
+	if len(p.extraEnvKey) > 0 {
+		// add-json takes the entry, env values included, as an argument that
+		// other local users can read in the process list: not run here.
+		return &StepFailure{Step: step, Err: errors.New("the old entry has env values, which would show in the process list while the claude command runs, so setup did not run it and left the entry as it is"),
+			Fix: "run this yourself:\n" + manual}
+	}
 	if p.old != nil {
-		if err := e.runCLI(ctx, p.claude, claudecfg.MCPRemove(claudecfg.ScopeUser, mcpName), len(p.extraEnvKey) == 0); err != nil {
+		if err := e.runCLI(ctx, p.claude, claudecfg.MCPRemove(claudecfg.ScopeUser, mcpName), true); err != nil {
 			return &StepFailure{Step: step, Err: err, Fix: "run this yourself:\n" + manual}
 		}
 	}
-	if err := e.runCLI(ctx, p.claude, claudecfg.MCPAddJSON(claudecfg.ScopeUser, mcpName, p.wantedJSON), len(p.extraEnvKey) == 0); err != nil {
-		return &StepFailure{Step: step, Err: err, Fix: "run this yourself:\n" + manual}
+	if err := e.runCLI(ctx, p.claude, claudecfg.MCPAddJSON(claudecfg.ScopeUser, mcpName, p.wantedJSON), true); err != nil {
+		fix := "run this yourself:\n" + manual
+		if p.old != nil { // the remove has run
+			fix = "the old entry is already removed; run this yourself:\n" + claudecfg.ManualAddCommand(e.GOOS, p.exe, p.url)
+		}
+		return &StepFailure{Step: step, Err: err, Fix: fix}
 	}
 	e.printf("registered the MCP server %q at user scope\n", mcpName)
 	return nil
