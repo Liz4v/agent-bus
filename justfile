@@ -46,6 +46,12 @@ build:
 
 [env("CGO_ENABLED", "0")]
 [env("GOOS", "linux")]
+[env("GOARCH", "amd64")]
+linux-amd64:
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-amd64 ./cmd/agent-bus
+
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "linux")]
 [env("GOARCH", "arm64")]
 linux-arm64:
     go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-arm64 ./cmd/agent-bus
@@ -56,6 +62,18 @@ linux-arm64:
 [env("GOARM", "7")]
 linux-armv7:
     go build -ldflags '{{ldflags}}' -o dist/agent-bus-linux-armv7 ./cmd/agent-bus
+
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "darwin")]
+[env("GOARCH", "amd64")]
+darwin-amd64:
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-darwin-amd64 ./cmd/agent-bus
+
+[env("CGO_ENABLED", "0")]
+[env("GOOS", "darwin")]
+[env("GOARCH", "arm64")]
+darwin-arm64:
+    go build -ldflags '{{ldflags}}' -o dist/agent-bus-darwin-arm64 ./cmd/agent-bus
 
 [env("CGO_ENABLED", "0")]
 [env("GOOS", "windows")]

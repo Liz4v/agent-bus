@@ -1,0 +1,34 @@
+{
+  "name": "agent-bus",
+  "description": "agent-bus: text messages between Claude Code sessions on different computers, through a broker you run.",
+  "owner": {
+    "name": "agent-bus contributors"
+  },
+  "plugins": [
+    {
+      "name": "agent-bus",
+      "source": "./",
+      "description": "Lets Claude Code sessions on different computers exchange text through an agent-bus broker: the MCP server, the Stop hook and the workflow skills. Linux and macOS only; on Windows run agent-bus setup instead. Needs the agent-bus binary installed.",
+      "version": "0.1.0",
+      "mcpServers": {
+        "agent-bus": {
+          "command": "sh",
+          "args": ["${CLAUDE_PLUGIN_ROOT}/plugin/agent-bus-launch", "shim"]
+        }
+      },
+      "hooks": {
+        "Stop": [
+          {
+            "hooks": [
+              {
+                "type": "command",
+                "command": "sh \"${CLAUDE_PLUGIN_ROOT}/plugin/agent-bus-launch\" hook stop",
+                "timeout": 10
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

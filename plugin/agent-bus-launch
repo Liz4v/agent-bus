@@ -1,0 +1,72 @@
+#!/bin/sh
+# Starts the agent-bus binary for the Claude Code plugin: the MCP shim
+# (`shim`) and the Stop hook (`hook stop`). Linux and macOS only.
+#
+# Run it as `sh agent-bus-launch ARGS...`, so it does not depend on the exec
+# bit surviving the plugin cache. It finds the binary, then replaces itself
+# with it (exec), so the shim stays a direct child of Claude Code.
+#
+#   agent-bus-launch --which   print the binary it would start, exit 1 if none
+#
+# Search order: $AGENT_BUS_BIN, agent-bus on PATH, ~/.local/bin (install.sh),
+# ~/bin, ~/go/bin, /opt/homebrew/bin, /usr/local/bin, /usr/bin.
+
+is_exe() {
+	[ -n "$1" ] && [ -f "$1" ] && [ -x "$1" ]
+}
+
+find_bin() {
+	if is_exe "${AGENT_BUS_BIN:-}"; then
+		printf '%s\n' "$AGENT_BUS_BIN"
+		return 0
+	fi
+	p=$(command -v agent-bus 2>/dev/null)
+	if is_exe "$p"; then
+		printf '%s\n' "$p"
+		return 0
+	fi
+	for c in \
+		"${HOME:-}/.local/bin/agent-bus" \
+		"${HOME:-}/bin/agent-bus" \
+		"${HOME:-}/go/bin/agent-bus" \
+		/opt/homebrew/bin/agent-bus \
+		/usr/local/bin/agent-bus \
+		/usr/bin/agent-bus; do
+		if is_exe "$c"; then
+			printf '%s\n' "$c"
+			return 0
+		fi
+	done
+	return 1
+}
+
+bin=$(find_bin)
+status=$?
+
+if [ "${1:-}" = "--which" ]; then
+	if [ "$status" -eq 0 ]; then
+		printf '%s\n' "$bin"
+		exit 0
+	fi
+	exit 1
+fi
+
+if [ "$status" -ne 0 ]; then
+	# A hook must never get in the way: say nothing and let the session stop.
+	if [ "${1:-}" = "hook" ]; then
+		exit 0
+	fi
+	printf '%s\n' \
+		'agent-bus: the agent-bus program is not installed on this computer, so the' \
+		'plugin cannot start its MCP server.' \
+		'' \
+		'Install it with:' \
+		'  curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sh' \
+		'' \
+		'Then a person sets up an account, in a terminal:' \
+		'  agent-bus register --broker https://broker-host:7700 --name NAME' \
+		"(or the hostmaster's invite command), and restarts Claude Code." >&2
+	exit 1
+fi
+
+exec "$bin" "$@"

@@ -638,3 +638,51 @@ func TestSessionWithNeitherNameNorRoomStillGetsTheNewNoNameReason(t *testing.T) 
 		t.Fatalf("reply: %+v", r)
 	}
 }
+
+func TestCheckWakeDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes are not checked on Windows")
+	}
+	base := shortTempDir(t)
+	// missing dir, existing parent: fine, and nothing is created
+	dir, err := CheckWakeDir(WakeOptions{RuntimeDir: base})
+	if err != nil || dir != filepath.Join(base, "agent-bus") {
+		t.Fatalf("missing dir: %q %v", dir, err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("CheckWakeDir created the directory")
+	}
+	// trusted dir
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckWakeDir(WakeOptions{RuntimeDir: base}); err != nil {
+		t.Fatalf("trusted dir: %v", err)
+	}
+	// untrusted dir
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckWakeDir(WakeOptions{RuntimeDir: base}); err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("untrusted dir: %v", err)
+	}
+	// missing parent
+	if _, err := CheckWakeDir(WakeOptions{RuntimeDir: filepath.Join(base, "no", "such")}); err == nil {
+		t.Fatal("missing parent accepted")
+	}
+	// too long
+	long := filepath.Join(base, strings.Repeat("x", MaxSocketPath))
+	if _, err := CheckWakeDir(WakeOptions{RuntimeDir: long}); err == nil || !strings.Contains(err.Error(), "shorter") {
+		t.Fatalf("over-long: %v", err)
+	}
+}
+
+func TestStartWakeRefusesAnOverLongPath(t *testing.T) {
+	long := filepath.Join(shortTempDir(t), strings.Repeat("x", MaxSocketPath))
+	if err := os.MkdirAll(filepath.Join(long, "agent-bus"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StartWake(nil, nil, WakeOptions{RuntimeDir: long}); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("StartWake over-long: %v", err)
+	}
+}

@@ -1,2 +1,5 @@
 # gofmt requires LF; keep Windows checkouts from converting Go files to CRLF.
 *.go text eol=lf
+# The plugin launcher and install scripts run under sh; CRLF would break them.
+plugin/agent-bus-launch text eol=lf
+*.sh text eol=lf

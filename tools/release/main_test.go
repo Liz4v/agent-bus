@@ -29,6 +29,21 @@ func isolate(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_EMAIL", "t@example.invalid")
 }
 
+// marketplaceFixture has one plugin version, with other text around it that the
+// rewrite must not touch.
+const marketplaceFixture = `{
+  "name": "agent-bus",
+  "plugins": [
+    {
+      "name": "agent-bus",
+      "source": "./",
+      "version": "0.0.0",
+      "hooks": {"Stop": [{"hooks": [{"timeout": 10}]}]}
+    }
+  ]
+}
+`
+
 type repo struct {
 	t   *testing.T
 	dir string
@@ -59,6 +74,10 @@ func newRepo(t *testing.T) *repo {
 	rp.git("init", "-q", "-b", "main")
 	rp.write("README", "x\n")
 	rp.write("VERSION", "0.0.0+dev\n")
+	if err := os.MkdirAll(filepath.Join(rp.dir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rp.write(marketplacePath, marketplaceFixture)
 	rp.git("add", "-A")
 	rp.git("commit", "-q", "-m", "init")
 	return rp
@@ -246,5 +265,79 @@ func TestNotARepositoryFailsBeforeWriting(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "VERSION")); err == nil {
 		t.Error("VERSION was written")
+	}
+}
+
+func TestMarketplaceVersionIsRewrittenInTheReleaseCommitOnly(t *testing.T) {
+	rp := newRepo(t)
+	code, out, e := rp.release("0.1.0")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, e)
+	}
+	path := filepath.ToSlash(marketplacePath)
+	wantRelease := strings.Replace(marketplaceFixture, `"version": "0.0.0"`, `"version": "0.1.0"`, 1)
+	if got := rp.git("show", "v0.1.0:"+path); got != strings.TrimSpace(wantRelease) {
+		t.Errorf("the tagged marketplace:\n%s", got)
+	}
+	// the +dev commit leaves the file at the last release
+	if b, _ := os.ReadFile(filepath.Join(rp.dir, marketplacePath)); string(b) != wantRelease {
+		t.Errorf("marketplace at HEAD:\n%s", b)
+	}
+	if rp.git("diff", "--name-only", "HEAD~1", "HEAD") != "VERSION" {
+		t.Errorf("the +dev commit touched more than VERSION: %s", rp.git("diff", "--name-only", "HEAD~1", "HEAD"))
+	}
+	if files := rp.git("diff", "--name-only", "HEAD~2", "HEAD~1"); !strings.Contains(files, "VERSION") || !strings.Contains(files, path) {
+		t.Errorf("the release commit changed: %s", files)
+	}
+	if !strings.Contains(out, "publishes the GitHub release") {
+		t.Errorf("no CI note: %s", out)
+	}
+}
+
+func TestMarketplaceProblemsRefuseBeforeAnyWrite(t *testing.T) {
+	for name, content := range map[string]string{
+		"no version":   `{"plugins": [{"name": "agent-bus"}]}`,
+		"two versions": `{"plugins": [{"version": "0.0.0"}, {"version": "0.0.0"}]}`,
+		"not X.Y.Z":    `{"plugins": [{"version": "0.0"}]}`,
+	} {
+		rp := newRepo(t)
+		rp.write(marketplacePath, content)
+		rp.git("commit", "-q", "-am", "market")
+		before := rp.snapshot()
+		code, _, e := rp.release("0.1.0")
+		if code == 0 || !strings.Contains(e, "check 5") {
+			t.Errorf("%s: exit %d, stderr %q", name, code, e)
+		}
+		if rp.snapshot() != before {
+			t.Errorf("%s: the repository changed", name)
+		}
+	}
+	// a missing file
+	rp := newRepo(t)
+	rp.git("rm", "-q", marketplacePath)
+	rp.git("commit", "-q", "-m", "drop")
+	before := rp.snapshot()
+	if code, _, e := rp.release("0.1.0"); code == 0 || !strings.Contains(e, "check 5") || !strings.Contains(e, "marketplace.json") {
+		t.Errorf("missing: exit %d, stderr %q", code, e)
+	}
+	if rp.snapshot() != before {
+		t.Error("a missing marketplace changed the repository")
+	}
+}
+
+func TestRollbackRestoresTheMarketplace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test hook is a shell script")
+	}
+	rp := newRepo(t)
+	hook := "#!/bin/sh\ncase \"$(cat \"$1\")\" in chore:*) exit 1;; esac\n"
+	if err := os.WriteFile(filepath.Join(rp.dir, ".git", "hooks", "commit-msg"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := rp.release("0.1.0"); code == 0 {
+		t.Fatal("expected a failure")
+	}
+	if b, _ := os.ReadFile(filepath.Join(rp.dir, marketplacePath)); string(b) != marketplaceFixture {
+		t.Errorf("the marketplace was not restored:\n%s", b)
 	}
 }
