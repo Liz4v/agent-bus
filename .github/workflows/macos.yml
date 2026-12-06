@@ -1,0 +1,76 @@
+name: macos
+
+# Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md).
+# Every run does the automated checks, then opens a tmate session restricted
+# to .github/macos/authorized_keys; a push whose head commit message contains
+# [no-session] skips the session.
+on:
+  push:
+    branches: [macos]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner image
+        type: choice
+        options: [macos-latest, macos-15, macos-14, macos-15-intel]
+        default: macos-latest
+      session:
+        description: open a tmate session after the checks
+        type: boolean
+        default: true
+      idle_minutes:
+        description: end the session after this many minutes with no client
+        type: string
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build version needs git history
+      - uses: jdx/mise-action@v5
+      - name: environment
+        run: |
+          sw_vers; uname -a; sysctl -n machdep.cpu.brand_string
+          echo "TMPDIR=$TMPDIR (${#TMPDIR} chars)"; id
+          diskutil info / | grep -E 'Personality|File System' || true
+          spctl --status || true
+          go version; just --version
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet
+        run: go vet ./... && GOOS=windows go vet ./...
+      - name: test
+        run: just test
+      - name: build
+        run: just build && dist/agent-bus version && file dist/agent-bus && codesign -dv dist/agent-bus
+      - name: open tmate session
+        id: session
+        # !cancelled(): open the session even when a check above failed.
+        if: >-
+          !cancelled() && (
+          github.event_name == 'workflow_dispatch' && inputs.session ||
+          github.event_name == 'push' && !contains(github.event.head_commit.message, '[no-session]'))
+        env:
+          SESSION_FILE: ${{ runner.temp }}/tmate-session.txt
+        run: .github/macos/session.sh start
+      # Artifacts can be fetched while the run is still going, unlike job logs.
+      - name: publish session address
+        if: "!cancelled() && steps.session.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmate-session
+          path: ${{ runner.temp }}/tmate-session.txt
+          retention-days: 1
+      - name: keep the session open
+        if: "!cancelled() && steps.session.outcome == 'success'"
+        env:
+          IDLE_MINUTES: ${{ inputs.idle_minutes || '30' }}
+          SESSION_FILE: ${{ runner.temp }}/tmate-session.txt
+        run: .github/macos/session.sh watch
