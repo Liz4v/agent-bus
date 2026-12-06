@@ -2,8 +2,10 @@
 
 > Branch `macos`, based on `setup-tooling` (9928f35, which contains `main`
 > with PR #3). Run on a GitHub-hosted macOS runner through the `macos`
-> workflow (`.github/workflows/macos.yml`), which runs the automated checks and
-> then opens a tmate session restricted to `.github/macos/authorized_keys`.
+> workflow (`.github/workflows/macos.yml`), which runs the automated checks,
+> joins the runner to a tailnet (`TS_AUTHKEY` secret) and runs a private sshd
+> that accepts only `.github/macos/authorized_keys`. The tester works over SSH.
+> The secret lives on a fork; fixes are pushed to `macos` on both remotes.
 > Results go to `Report.md` next to this file; fixes are committed on this
 > branch, each with a regression test where the code allows one.
 
@@ -53,7 +55,7 @@ release exists yet; M9 serves local assets), Intel Macs unless the
 
 ## Setup
 
-Every step runs on the runner, inside the tmate session, from the checkout.
+Every step runs on the runner over SSH, from the checkout.
 
 ```sh
 export W=$(mktemp -d)            # under $TMPDIR, i.e. /var/folders/...
@@ -75,7 +77,7 @@ account for every command and shim below.
 `.github/macos/mcpdrive.py` stands in for Claude Code: the shim is its direct
 child, and its `sh`, `bg` and `hook` commands start descendants of the driver,
 as Claude Code's Bash tool and hooks are. One driver per agent, each in its
-own tmate window.
+own tmux window on the runner (for an interactive driver), or fed by `--run`.
 
 ## Test cases
 

@@ -1,38 +1,74 @@
 #!/usr/bin/env bash
-# Open a tmate session on a GitHub-hosted macOS runner for the manual test plan
+# Open an SSH session on a GitHub-hosted macOS runner for the manual test plan
 # (specs/2026-12-05-macos/TestPlan.md) and keep the job alive while someone is
-# connected.
+# connected. The runner has joined a tailnet already (tailscale/github-action);
+# this script runs a private sshd on the tailnet address.
 #
-#   session.sh start   open the session, write its address to $SESSION_FILE
-#   session.sh watch   block until the session should end, then close it
+#   session.sh start   start sshd, write the address to $SESSION_FILE
+#   session.sh watch   block until the session should end, then stop sshd
 #
-# The tmate server is a daemon, so it outlives the `start` step; the runner
-# only cleans up orphan processes at the end of the job.
+# sshd runs as the runner user (no root, no change to the system's sshd), on
+# port $SSH_PORT (default 2222), and accepts only the keys in authorized_keys
+# next to this script, with no passwords. The session file carries the
+# tailnet address and sshd's host key fingerprint, so the client can check it.
 #
-# Only the keys in authorized_keys (next to this script) can connect, so the
-# SSH address may appear in the public log. The address is also written to
-# $SESSION_FILE, which the workflow uploads as an artifact between the two
-# steps (job logs are not served until a job ends).
-#
-# The session ends when `touch /tmp/done` is run on the runner, when the tmate
-# server goes away, after IDLE_MINUTES without a connected client, or at the
-# job's timeout.
+# The session ends when `touch /tmp/done` is run on the runner, after
+# IDLE_MINUTES with no SSH connection, or at the job's timeout.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 idle_limit=$(( ${IDLE_MINUTES:-30} * 60 ))
-session_file=${SESSION_FILE:-$RUNNER_TEMP/tmate-session.txt}
-sock=/tmp/tmate.sock
-tm() { tmate -S "$sock" "$@"; }
+session_file=${SESSION_FILE:-$RUNNER_TEMP/ssh-session.txt}
+port=${SSH_PORT:-2222}
+dir=$HOME/.agent-bus-sshd
+log() { echo "$(date -u +%H:%M:%S) $*"; }
+
+# connections counts established TCP connections to the sshd port.
+connections() { netstat -anp tcp | awk -v p=".$port" '$6 == "ESTABLISHED" && substr($4, length($4) - length(p) + 1) == p' | wc -l | tr -d ' '; }
 
 start() {
-  command -v tmate >/dev/null || brew install tmate
-  tmate -S "$sock" -a "$here/authorized_keys" new-session -d -s plan -c "$GITHUB_WORKSPACE"
-  tm wait tmate-ready
-  local ssh_cmd
-  ssh_cmd=$(tm display -p '#{tmate_ssh}')
+  local ip
+  ip=$(tailscale ip -4 | head -1)
+  [ -n "$ip" ] || { log "no tailnet address"; exit 1; }
+  mkdir -p "$dir"
+  chmod 700 "$dir"
+  install -m 600 "$here/authorized_keys" "$dir/authorized_keys"
+  [ -f "$dir/host_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -f "$dir/host_ed25519"
+  cat >"$dir/sshd_config" <<EOF
+ListenAddress 0.0.0.0
+Port $port
+HostKey $dir/host_ed25519
+PidFile $dir/sshd.pid
+AuthorizedKeysFile $dir/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+UsePAM no
+StrictModes no
+AllowUsers $(id -un)
+PermitUserEnvironment no
+ClientAliveInterval 30
+Subsystem sftp /usr/libexec/sftp-server
+EOF
+  # The job's environment (mise's Go, GITHUB_WORKSPACE, ...) for SSH commands:
+  # zsh reads ~/.zshenv and bash reads ~/.bashrc for non-interactive commands.
   {
-    echo "$ssh_cmd"
+    for v in PATH GOROOT GOBIN GOPATH GITHUB_WORKSPACE RUNNER_TEMP TMPDIR MISE_TRUSTED_CONFIG_PATHS; do
+      [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"
+    done
+    printf 'cd %q 2>/dev/null || true\n' "$GITHUB_WORKSPACE"
+  } >"$HOME/.agent-bus-ci.env"
+  for rc in .zshenv .bashrc; do
+    grep -qs agent-bus-ci.env "$HOME/$rc" || echo '[ -f ~/.agent-bus-ci.env ] && . ~/.agent-bus-ci.env' >>"$HOME/$rc"
+  done
+  log "starting sshd on $ip:$port"
+  /usr/sbin/sshd -f "$dir/sshd_config" -E "$dir/sshd.log"
+  sleep 1
+  [ -s "$dir/sshd.pid" ] && kill -0 "$(cat "$dir/sshd.pid")" || { cat "$dir/sshd.log"; exit 1; }
+  {
+    echo "ssh -p $port $(id -un)@$ip"
+    echo "host: $(tailscale status --self --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"])')"
+    echo "hostkey: $(ssh-keygen -lf "$dir/host_ed25519.pub")"
     echo "runner: $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m)), $RUNNER_NAME"
     echo "workspace: $GITHUB_WORKSPACE"
   } >"$session_file"
@@ -41,26 +77,24 @@ start() {
 }
 
 watch() {
-  local ssh_cmd last printed now clients
-  ssh_cmd=$(head -1 "$session_file")
+  local last now n printed
   last=$(date +%s)
   printed=$last
   while sleep 15; do
-    if [ -e /tmp/done ]; then echo "/tmp/done found, ending"; break; fi
-    if ! tm has-session 2>/dev/null; then echo "tmate session gone, ending"; break; fi
+    if [ -e /tmp/done ]; then log "/tmp/done found, ending"; break; fi
     now=$(date +%s)
-    clients=$(tm display -p '#{tmate_num_clients}' 2>/dev/null || echo 0)
-    if [ "${clients:-0}" -gt 0 ]; then last=$now; fi
+    n=$(connections)
+    if [ "$n" -gt 0 ]; then last=$now; fi
     if [ $(( now - last )) -ge "$idle_limit" ]; then
-      echo "no client for $(( (now - last) / 60 )) minutes, ending"
+      log "no SSH connection for $(( (now - last) / 60 )) minutes, ending"
       break
     fi
     if [ $(( now - printed )) -ge 300 ]; then
-      echo "$(date -u +%H:%M:%S) clients=$clients $ssh_cmd"
+      log "connections=$n $(head -1 "$session_file")"
       printed=$now
     fi
   done
-  tm kill-server 2>/dev/null || true
+  [ -s "$dir/sshd.pid" ] && kill "$(cat "$dir/sshd.pid")" 2>/dev/null || true
 }
 
 case "${1:-}" in

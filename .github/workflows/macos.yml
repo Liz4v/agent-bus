@@ -1,9 +1,11 @@
 name: macos
 
 # Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md).
-# Every run does the automated checks, then opens a tmate session restricted
-# to .github/macos/authorized_keys; a push whose head commit message contains
-# [no-session] skips the session.
+# Every run does the automated checks, then joins the tailnet whose auth key is
+# in the TS_AUTHKEY secret and opens an SSH session restricted to
+# .github/macos/authorized_keys (see .github/macos/session.sh). Without the
+# secret (as in a repository that has not set it) the session is skipped; a
+# push whose head commit message contains [no-session] skips it too.
 on:
   push:
     branches: [macos]
@@ -15,7 +17,7 @@ on:
         options: [macos-latest, macos-15, macos-14, macos-15-intel]
         default: macos-latest
       session:
-        description: open a tmate session after the checks
+        description: open an SSH session over Tailscale after the checks
         type: boolean
         default: true
       idle_minutes:
@@ -30,6 +32,8 @@ jobs:
   macos:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 240
+    env:
+      HAS_TS_AUTHKEY: ${{ secrets.TS_AUTHKEY != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,27 +54,41 @@ jobs:
         run: just test
       - name: build
         run: just build && dist/agent-bus version && file dist/agent-bus && codesign -dv dist/agent-bus
-      - name: open tmate session
-        id: session
-        # !cancelled(): open the session even when a check above failed.
-        if: >-
-          !cancelled() && (
-          github.event_name == 'workflow_dispatch' && inputs.session ||
-          github.event_name == 'push' && !contains(github.event.head_commit.message, '[no-session]'))
+      # !cancelled(): open the session even when a check above failed.
+      - name: decide on a session
+        id: want
+        if: "!cancelled()"
         env:
-          SESSION_FILE: ${{ runner.temp }}/tmate-session.txt
+          WANT: >-
+            ${{ github.event_name == 'workflow_dispatch' && inputs.session ||
+            github.event_name == 'push' && !contains(github.event.head_commit.message, '[no-session]') }}
+        run: |
+          if [ "$WANT" != true ]; then echo "session not requested"; echo "open=false" >>"$GITHUB_OUTPUT"
+          elif [ "$HAS_TS_AUTHKEY" != true ]; then echo "::notice::no TS_AUTHKEY secret in this repository: no session"; echo "open=false" >>"$GITHUB_OUTPUT"
+          else echo "open=true" >>"$GITHUB_OUTPUT"; fi
+      - name: join the tailnet
+        if: "!cancelled() && steps.want.outputs.open == 'true'"
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: agent-bus-macos-${{ github.run_id }}
+      - name: open SSH session
+        id: session
+        if: "!cancelled() && steps.want.outputs.open == 'true'"
+        env:
+          SESSION_FILE: ${{ runner.temp }}/ssh-session.txt
         run: .github/macos/session.sh start
       # Artifacts can be fetched while the run is still going, unlike job logs.
       - name: publish session address
         if: "!cancelled() && steps.session.outcome == 'success'"
         uses: actions/upload-artifact@v4
         with:
-          name: tmate-session
-          path: ${{ runner.temp }}/tmate-session.txt
+          name: ssh-session
+          path: ${{ runner.temp }}/ssh-session.txt
           retention-days: 1
       - name: keep the session open
         if: "!cancelled() && steps.session.outcome == 'success'"
         env:
           IDLE_MINUTES: ${{ inputs.idle_minutes || '30' }}
-          SESSION_FILE: ${{ runner.temp }}/tmate-session.txt
+          SESSION_FILE: ${{ runner.temp }}/ssh-session.txt
         run: .github/macos/session.sh watch
