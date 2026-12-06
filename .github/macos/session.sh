@@ -30,7 +30,7 @@ start() {
   local ip
   # The action forces --accept-routes; the tailnet's subnet routes have no
   # business on this runner.
-  sudo tailscale set --accept-routes=false --accept-dns=false
+  sudo tailscale set --accept-routes=false --accept-dns=false || true
   ip=$(tailscale ip -4 | head -1)
   [ -n "$ip" ] || { log "no tailnet address"; exit 1; }
   mkdir -p "$dir"
@@ -92,7 +92,8 @@ watch() {
       log "no SSH connection for $(( (now - last) / 60 )) minutes, ending"
       break
     fi
-    if [ $(( now - printed )) -ge 300 ]; then
+    if [ $(( now - printed )) -ge 60 ]; then
+      log "net: gw=$(route -n get default 2>/dev/null | awk '/gateway/{print $2}') ts=$(tailscale status --self 2>&1 | head -1 | awk '{print $1, $NF}') github=$(curl -s -o /dev/null -m 5 -w '%{http_code}' https://api.github.com || echo fail)"
       log "connections=$n $(head -1 "$session_file")"
       printed=$now
     fi

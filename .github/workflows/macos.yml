@@ -45,6 +45,7 @@ jobs:
       - uses: jdx/mise-action@v5
       - name: environment
         run: |
+          ifconfig | grep -E '^[a-z]|inet ' ; netstat -rn -f inet | head -15; scutil --dns | grep nameserver | sort -u
           sw_vers; uname -a; sysctl -n machdep.cpu.brand_string
           echo "TMPDIR=$TMPDIR (${#TMPDIR} chars)"; id
           diskutil info / | grep -E 'Personality|File System' || true
@@ -79,9 +80,11 @@ jobs:
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
           hostname: agent-bus-macos-${{ github.run_id }}
-          # Keep the runner's own DNS (the tailnet's must not cut the runner
-          # off from GitHub). The action always adds --accept-routes, so
-          # session.sh turns routes off with `tailscale set`.
+          # Userspace networking: no utun interface, routes or DNS on the
+          # runner. With a kernel interface the runner lost its network a few
+          # minutes after joining, twice. Incoming tailnet connections are
+          # still delivered to local listeners (sshd).
+          tailscaled-args: --tun=userspace-networking
           args: --accept-dns=false
       - name: open SSH session
         id: session
