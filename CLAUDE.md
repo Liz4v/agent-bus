@@ -70,3 +70,4 @@ Also keep the tool descriptions in `internal/shim/tools.go` and the Hermes sidec
 
 - `justfile` recipe lines run in `sh` on Linux and macOS and in Windows PowerShell on Windows: keep every line valid in both (env via `[env(...)]`, no `VAR=x cmd`, no `mkdir -p`).
 - This repo is meant to be open source (Apache-2.0). Keep hostnames, personal paths and details of the author's own machines out of code, docs, tests and commit messages; use placeholders such as `broker-host`.
+- CI on pull requests: after pushing a branch or opening a PR, always watch the CI jobs it launches until every one finishes (for example `gh pr checks --watch`; the logs are only readable once the whole run completes). Fix any failure before moving on. Request reviewers only after all checks pass. Never add a reviewer while a check is pending or failing. Local tests on one OS are not enough: macOS and Windows runners differ in path spelling (`/private/var`, 8.3 short names) and temp-path length.
