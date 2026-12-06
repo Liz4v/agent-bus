@@ -80,7 +80,7 @@
   - descriptions: `claim_name` mentions the automatic takeover of a disconnected session of the same account, and that `takeover` ends a live one and needs the user's agreement; `release_name` notes that a newer session of the account can also take the name over;
   - add a `missingFeatureText` case for `name_takeover`.
   Done: builds.
-- [ ] Step 17: `internal/shim/session.go`: `replacedNotice` gets the D10 text covering a name or seat takeover. In `drop`, a replaced drop's unread suffix says the rows "are no longer in this session" instead of "were discarded" (D10); other drops keep their suffix. Done: builds.
+- [ ] Step 17: `internal/shim/session.go`: `replacedNotice` gets the D10 text covering a name or seat takeover, with "(room X)" when the room is known (D10). In `drop`, a replaced drop's unread suffix says the rows "are no longer in this session" instead of "were discarded" (D10); other drops keep their suffix. Done: builds.
 - [ ] Step 18: `internal/shim/roomtext.go`: `RenderRoomView` adds the "name came with the seat" sentence when `TookName` is set (D11), with `TookName` through `safeName`. Done: builds.
 - [ ] Step 19: `internal/shim/room.go`: `roomJoinDesc` says that a takeover also brings over the older session's name and unread messages when this session holds none. Done: builds.
 
@@ -92,7 +92,8 @@
   - the takeover success text contains the unread count and "call read", and leaves that out when the count is 0;
   - a takeover while `ReplacedPending` is refused without a request;
   - a takeover whose first attempt gets 401 `session_replaced` is not retried (exactly one claim request reaches the broker) and answers "Not claimed" with the replaced notice; a plain claim in the same situation still retries on a fresh session;
-  - the `claim_name` tool schema lists `takeover`.
+  - the `claim_name` tool schema lists `takeover`;
+  - update the existing `TestInvalidNamesAndBadArgs` (line 168): `newShim` gives every shim the one `"shared"` account (`newTestBroker`, `session_test.go:101`), so shim `b` claiming `ALICE` while `a` holds it now gets `name_own_session`, not "already in use". Give the `name_taken` check a shim of another account (`newShimWith(t, tb, tb.newClient(tb.user("other")), nil, false)`) and keep "already in use"; the same-account case is the `name_own_session` check above (Critic round 3, B1).
 
   Done: `go test -race ./internal/shim` passes.
 - [ ] Step 21: `internal/shim/session_test.go`: update the replaced-notice assertions to the new text (both causes, "unless the user asks", and it names both `claim_name` and `room_join`). A replaced drop with unread rows says "no longer in this session" and not "discarded"; an account-gone drop still says "discarded". Done: test passes.
@@ -134,6 +135,7 @@
   - "Versions and capabilities": `name_takeover` in the feature list; on a broker without it the shim refuses only a `claim_name` with `takeover`, without sending (like a room tool on a broker without rooms).
   - "Takeover" (rooms): the name and its unread messages move when the new session holds none.
   - "Addressing": a name's lifetime, including a takeover by the same account.
+  - Hermes "Limits", "One account, one seat" (line 382): it says a child's `room_join` ends the gateway's session and "its name and unread messages go". Now, when the child holds no name, the gateway's name and unread messages move to the child (and are lost to the gateway; a child that then exits cleanly releases the name with `peer_left`). Also state that a child's `claim_name` of the gateway's name gets the own-session answer while the gateway is connected (Critic round 3, W2).
   - "Standing instructions for the agent" (Hermes): the prompt explains the own-session answer and asks the user before using `takeover`; the "old session keeps the name for up to about 6 minutes" sentence goes.
   - "Security model", "Names": a takeover only ever concerns the caller's own account; the answer about another account's name is unchanged (`name_taken`, same bytes). The sentence "neither names the holder's account" stays true but now has a nuance to state: a refused claim tells the caller whether the holder is its own account (`name_own_session`) or another one (`name_taken`), never which other account and never whether that holder is connected. A takeover is logged at INFO without tokens.
 

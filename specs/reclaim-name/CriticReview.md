@@ -2,6 +2,45 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 3 — 2026-12-05
+
+**Summary:** Round 2's fixes hold (Step 5 updates `TestFeaturesListsRoomsAndInvites`, D10 forbids a plain reclaim too, the missing-feature refusal is in Steps 25 and 27, the log line is tested on both paths). A fresh pass re-checked the design against the code: `ClaimName`'s order, `depart`'s early return for a nameless session, `deleteSession`'s reason switch (a new `reasonNameTaken` must map to `LeaveEnded`; `reasonReplaced` falls through with no `leaveRoom`), `leaveRoom` and `members` (no session name involved, so nulling the old name first is safe), the inbox `AUTOINCREMENT` ids and `Sync`'s `id > After` / `id <= ack`, `setDisconnected` (sends to the partners of that moment), `Tracker.Init`/`Get`/`Forget`, `_txlock=immediate`, `decode` (no `DisallowUnknownFields`), and `JoinRoom`'s takeover branch and log. One blocker: the shim test harness gives every `newShim` the same account, so an existing assertion that a second shim gets "already in use" turns into `name_own_session`. The warnings are about texts: D10's notice dropped the room name that three existing tests assert, and the README's Hermes "Limits" bullet describes the old room-takeover outcome. Security: none found (the other-account answer is decided before anything else about the holder is read; the account comes from the session row). Data integrity: none found. Scope: none found. Parallelisation: none found (the B1 fix stays inside Step 20's file).
+
+### Carried over from Round 2
+None (round 2 left no decisions).
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Verification (test fixtures) | `internal/shim/tools_test.go:168` (`TestInvalidNamesAndBadArgs`): shim `a` claims `alice`, then shim `b` claims `ALICE` and the test expects "already in use". Both come from `newShim`, which uses `tb.c`, the one `"shared"` account (`session_test.go:101`). With D3, `a` is a connected holder of the same account, so `b` gets `name_own_session` and the test fails. No step touched it. (The broker, client and e2e `name_taken` tests all use separate accounts; re-checked.) | tasks.md Step 20 (new bullet) |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness / test fixtures | D10 said the `room` argument "stays, for room X", but the quoted text had no place for it, so a coder copying it would drop the room. `internal/e2e/rooms_test.go:144` asserts "standup" in the notice, and `session_test.go:521` and `room_test.go:324` assert "room standup". | Architect.md D10 (exact placement: "(room X)", left out when unknown); tasks.md Step 17 |
+| W2 | Completeness (docs) | README "Limits", "One account, one seat" (line 382) says a Hermes child's `room_join` ends the gateway's session and "its name and unread messages go". After D5, a nameless child takes the gateway's name and unread messages with the seat. CLAUDE.md requires the README to state the code's behaviour; Step 27 did not list this bullet. | tasks.md Step 27; Architect.md Files to Modify (README) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Correctness | A hostmaster whose old and new sessions were both subscribed to admin notifications gets each `registration_pending` notice twice after a takeover (the moved row and its own). | Skipped: informational duplicate; the Analyst asks for these rows to move, and the approve/reject tools are idempotent by name. Listed under residual risks. |
+| N2 | Correctness | If the caller's own session still has `disconnected_at` set (it reconnected but the sweeper has not cleared it yet), the moved partners get one more `peer_reconnected` at the next sweep, possibly without a prior `peer_disconnected`. | Skipped: informational, never wakes, a window of at most one `SweepInterval`; same class as Architect Risk 2. |
+
+### Decisions (for the user)
+None.
+
+### Overrides earlier rounds
+- none
+
+### Residual risks (couldn't be verified offline)
+- A shim from before this change whose session is ended by a **name** takeover shows the old replaced notice, which forbids only `room_join`. If its agent then claims the name while the newer session looks disconnected, it takes the name back. Accepted by the Analyst's compatibility rule; it needs both an old shim and a sleeping newer session.
+- Duplicate `registration_pending` rows for a hostmaster with two subscribed sessions (N1).
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 2 — 2026-12-05
 
 **Summary:** Round 1's fixes hold: Step 24b covers both e2e assertions, D9's no-retry path matches `withSessionOpt(ctx, false, ...)` and `room_join`'s `isReplaced` guard, and D10's drop suffix matches `Session.drop`. A fresh pass against the code confirmed the rest of the design: `writeErr` already maps an in-flight long-poll's `unauthorized` to `session_replaced` (so a live window replaced by a claim takeover gets the right notice, as the e2e room test shows), `auth` touches the tracker at both ends of a request and `Forget` makes a late touch harmless, the shim's `SameBuild` view uses this build's own `protocol.Features` (so `name_takeover` is present without a declaration), every non-room inbox kind is one `ReleaseName` already treats as 1-to-1, and the sweeper's guarded `setDisconnected` and reap re-check make a takeover racing a sweep safe. One blocker: a protocol unit test that pins the feature list breaks when step 3 appends the new name, and no step updated it. The warnings: the replaced notice forbade only `claim_name` *with* takeover, but a plain claim also takes the name over on its own once the newer session looks disconnected; the new missing-feature refusal was not in the skill or README, which CLAUDE.md requires; and the Analyst's "log, never a token" rule had no test. Security: none beyond N1 (wording). Data integrity: none found. Scope: none found. Parallelisation: none found.
