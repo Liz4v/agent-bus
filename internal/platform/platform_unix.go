@@ -5,8 +5,14 @@ package platform
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 )
+
+// SamePath reports whether a and b name the same path after cleaning.
+func SamePath(a, b string) bool {
+	return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b)
+}
 
 // LooseMode reports whether group or other has any permission bit on fi.
 func LooseMode(fi os.FileInfo) bool { return fi.Mode().Perm()&0o077 != 0 }

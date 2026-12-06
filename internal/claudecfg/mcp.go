@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Liz4v/agent-bus/internal/platform"
 )
 
 // Scopes of an MCP registration, as Claude Code names them.
@@ -104,6 +106,29 @@ func agentBusIn(scope, file string, servers map[string]Server) []Registration {
 	return out
 }
 
+// projectEntry finds cwd's entry in the projects map of ~/.claude.json. An
+// exact key wins; otherwise the first key (in sorted order, so the choice is
+// stable) that names the same path, since on Windows Claude Code writes
+// C:/dir, and sometimes c:/dir as well.
+func projectEntry(projects map[string]json.RawMessage, cwd string) (json.RawMessage, bool) {
+	for _, key := range []string{cwd, filepath.Clean(cwd), filepath.ToSlash(filepath.Clean(cwd))} {
+		if p, ok := projects[key]; ok {
+			return p, true
+		}
+	}
+	keys := make([]string, 0, len(projects))
+	for k := range projects {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if platform.SamePath(k, cwd) {
+			return projects[k], true
+		}
+	}
+	return nil, false
+}
+
 // Registrations returns the agent-bus MCP servers registered at user and
 // local scope in claudeJSONPath (local means projects[cwd]) and at project
 // scope in <cwd>/.mcp.json. A missing file is no registrations. A file that
@@ -124,15 +149,12 @@ func Registrations(claudeJSONPath, cwd string) ([]Registration, error) {
 			break
 		}
 		out = append(out, agentBusIn(ScopeUser, claudeJSONPath, parseServers(top.MCPServers))...)
-		for _, key := range []string{cwd, filepath.Clean(cwd)} {
-			if p, ok := top.Projects[key]; ok {
-				var proj struct {
-					MCPServers json.RawMessage `json:"mcpServers"`
-				}
-				if json.Unmarshal(p, &proj) == nil {
-					out = append(out, agentBusIn(ScopeLocal, claudeJSONPath, parseServers(proj.MCPServers))...)
-				}
-				break
+		if p, ok := projectEntry(top.Projects, cwd); ok {
+			var proj struct {
+				MCPServers json.RawMessage `json:"mcpServers"`
+			}
+			if json.Unmarshal(p, &proj) == nil {
+				out = append(out, agentBusIn(ScopeLocal, claudeJSONPath, parseServers(proj.MCPServers))...)
 			}
 		}
 	case !errors.Is(err, os.ErrNotExist):

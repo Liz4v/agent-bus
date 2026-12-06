@@ -46,7 +46,18 @@ func runInstallPS(t *testing.T, rel *release, dir string, extra ...string) (code
 		t.Skip("no powershell.exe")
 	}
 	cmd := exec.Command(ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", installerPS)
-	cmd.Env = append(os.Environ(), "AGENT_BUS_DOWNLOAD_BASE="+rel.srv.URL, "AGENT_BUS_INSTALL_DIR="+dir, "AGENT_BUS_VERSION=")
+	// The script targets Windows PowerShell 5.1 (powershell.exe), so give it a
+	// clean module path: when `go test` itself was started from a PowerShell 7
+	// shell, the inherited PSModulePath lists 7's modules first and 5.1 would
+	// load 7's Microsoft.PowerShell.Utility, which lacks Get-FileHash. pwsh
+	// fixes this up when it starts powershell.exe; Go does not.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "PSMODULEPATH=") {
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "AGENT_BUS_DOWNLOAD_BASE="+rel.srv.URL, "AGENT_BUS_INSTALL_DIR="+dir, "AGENT_BUS_VERSION=")
 	cmd.Env = append(cmd.Env, extra...)
 	var b bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &b, &b

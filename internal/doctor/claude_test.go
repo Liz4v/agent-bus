@@ -46,6 +46,14 @@ func (f *fx) installSkills(version string, names ...string) {
 	}
 }
 
+// unixOnly sets GOOS to linux on a Windows host, for the rows that exist only
+// on Linux and macOS: the plugin (it starts sh) and the Bash sandbox.
+func (f *fx) unixOnly() {
+	if f.env.GOOS == "windows" {
+		f.env.GOOS = "linux"
+	}
+}
+
 // configureClaude is a complete setup: registration, hook, skills.
 func (f *fx) configureClaude(url string) {
 	f.t.Helper()
@@ -63,7 +71,7 @@ func (f *fx) installPlugin(which string, whichErr error) string {
 	launcher := filepath.Join(install, "plugin", "agent-bus-launch")
 	writeFile(f.t, launcher, "#!/bin/sh", 0o755)
 	writeFile(f.t, filepath.Join(f.env.Claude.PluginsRoot(), "installed_plugins.json"),
-		`{"version":2,"plugins":{"agent-bus@agent-bus":[{"scope":"user","installPath":"`+install+`","version":"0.1.0"}]}}`, 0o600)
+		`{"version":2,"plugins":{"agent-bus@agent-bus":[{"scope":"user","installPath":`+jq(install)+`,"version":"0.1.0"}]}}`, 0o600)
 	f.cmds["sh"] = which
 	f.cmdErr["sh"] = whichErr
 	return launcher
@@ -71,6 +79,7 @@ func (f *fx) installPlugin(which string, whichErr error) string {
 
 func TestClaudeSetupOnlyIsAllOK(t *testing.T) {
 	f := newFx(t)
+	f.unixOnly()
 	f.configureClaude("https://one.example:7700")
 	f.broker("https://one.example:7700", true, true)
 	_, out := f.run("", "")
@@ -99,6 +108,7 @@ func TestClaudeNothingConfigured(t *testing.T) {
 
 func TestClaudePluginOnly(t *testing.T) {
 	f := newFx(t)
+	f.unixOnly()
 	f.broker("https://one.example:7700", true, true)
 	f.installPlugin("/home/u/.local/bin/agent-bus\n", nil)
 	_, out := f.run("", "")
@@ -117,6 +127,7 @@ func TestClaudePluginOnly(t *testing.T) {
 
 func TestClaudePluginLauncherFindsNoBinary(t *testing.T) {
 	f := newFx(t)
+	f.unixOnly()
 	f.broker("https://one.example:7700", true, true)
 	f.installPlugin("", os.ErrNotExist)
 	_, out := f.run("", "")
@@ -127,6 +138,7 @@ func TestClaudePluginLauncherFindsNoBinary(t *testing.T) {
 
 func TestClaudePluginDisabledDoesNotCount(t *testing.T) {
 	f := newFx(t)
+	f.unixOnly()
 	f.broker("https://one.example:7700", true, true)
 	f.installPlugin("/x/agent-bus", nil)
 	writeFile(t, f.env.Claude.UserSettings(), `{"enabledPlugins":{"agent-bus@agent-bus":false}}`, 0o600)
@@ -139,6 +151,7 @@ func TestClaudePluginDisabledDoesNotCount(t *testing.T) {
 
 func TestClaudeSetupAndPluginTogetherWarnsOfDuplicates(t *testing.T) {
 	f := newFx(t)
+	f.unixOnly()
 	f.configureClaude("https://one.example:7700")
 	f.broker("https://one.example:7700", true, true)
 	f.installPlugin("/x/agent-bus", nil)
@@ -229,7 +242,7 @@ func TestClaudeMCPEntries(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
 		f.registerMCP(f.exe, "--broker", url)
-		writeFile(t, filepath.Join(f.cwd, ".mcp.json"), `{"mcpServers":{"agent-bus":{"command":"`+f.exe+`","args":["shim"]}}}`, 0o600)
+		writeFile(t, filepath.Join(f.cwd, ".mcp.json"), `{"mcpServers":{"agent-bus":{"command":`+jq(f.exe)+`,"args":["shim"]}}}`, 0o600)
 		_, out := f.run("", "")
 		if l := line(t, out, "WARN", "mcp"); !strings.Contains(l, "more than one scope") {
 			t.Error(l)
@@ -251,7 +264,7 @@ func TestClaudeStopHook(t *testing.T) {
 	t.Run("old shell form that still resolves", func(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
-		writeFile(t, f.env.Claude.UserSettings(), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\"`+f.exe+`\" hook stop"}]}]}}`, 0o600)
+		writeFile(t, f.env.Claude.UserSettings(), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":`+jq(`"`+f.exe+`" hook stop`)+`}]}]}}`, 0o600)
 		_, out := f.run("", "")
 		line(t, out, "OK  ", "stop hook")
 	})
@@ -259,8 +272,8 @@ func TestClaudeStopHook(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
 		writeFile(t, f.env.Claude.UserSettings(), `{"hooks":{"Stop":[
-		  {"hooks":[{"type":"command","command":"`+f.exe+`","args":["hook","stop"]}]},
-		  {"hooks":[{"type":"command","command":"`+f.exe+` hook stop"}]}]}}`, 0o600)
+		  {"hooks":[{"type":"command","command":`+jq(f.exe)+`,"args":["hook","stop"]}]},
+		  {"hooks":[{"type":"command","command":`+jq(f.exe+" hook stop")+`}]}]}}`, 0o600)
 		_, out := f.run("", "")
 		if l := line(t, out, "WARN", "stop hook"); !strings.Contains(l, "more than one") {
 			t.Error(l)
@@ -282,9 +295,13 @@ func TestClaudeExecHookNeedsClaudeCode2_1_139(t *testing.T) {
 		f.broker(url, true, true)
 		f.setHook(f.exe)
 		if version != "" {
-			claude := filepath.Join(t.TempDir(), "claude")
+			name := "claude"
+			if f.env.GOOS == "windows" {
+				name = "claude.exe" // the only form FindClaude accepts there
+			}
+			claude := filepath.Join(t.TempDir(), name)
 			writeFile(t, claude, "x", 0o755)
-			f.onPath["claude"] = claude
+			f.onPath[name] = claude
 			f.cmds[claude] = version + " (Claude Code)\n"
 		}
 		_, out := f.run("", "")
@@ -375,6 +392,7 @@ func hostFile(t *testing.T, f *fx, url string) string {
 func TestClaudeSandbox(t *testing.T) {
 	url := "https://one.example:7700"
 	f := newFx(t)
+	f.unixOnly()
 	f.broker(url, true, true)
 	f.configureClaude(url)
 	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true}`), 0o600)
@@ -383,11 +401,13 @@ func TestClaudeSandbox(t *testing.T) {
 	if !strings.Contains(l, "blocks") {
 		t.Errorf("sandbox: %s", l)
 	}
-	if !strings.Contains(out, "excludedCommands") || !strings.Contains(out, f.exe+" wait --socket *") || !strings.Contains(out, "user settings") {
+	// quoted as doctor quotes it (a Windows temp path needs quotes)
+	pattern := claudecfg.ShellQuote(f.exe) + " wait --socket *"
+	if !strings.Contains(out, "excludedCommands") || !strings.Contains(out, strings.Trim(jq(pattern), `"`)) || !strings.Contains(out, "user settings") {
 		t.Errorf("fix text:\n%s", out)
 	}
 
-	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true,"excludedCommands":["`+f.exe+` wait --socket *"]}`), 0o600)
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true,"excludedCommands":[`+jq(pattern)+`]}`), 0o600)
 	_, out = f.run("", "")
 	if l := line(t, out, "OK  ", "sandbox"); !strings.Contains(l, "excludedCommands") {
 		t.Errorf("allowed: %s", l)
@@ -398,6 +418,12 @@ func TestClaudeSandbox(t *testing.T) {
 	if strings.Contains(out, "sandbox:") {
 		t.Errorf("sandbox row on Windows:\n%s", out)
 	}
+}
+
+// jq is s as a JSON string, for paths spliced into JSON (Windows backslashes).
+func jq(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // mustSettings builds user settings holding the agent-bus hook plus extra keys.

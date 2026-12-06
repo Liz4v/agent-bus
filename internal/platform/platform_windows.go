@@ -5,9 +5,18 @@ package platform
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 )
+
+// SamePath reports whether a and b name the same path, the way Windows
+// compares them: either slash, any letter case. Claude Code writes its
+// project keys as C:/dir and sometimes c:/dir.
+func SamePath(a, b string) bool {
+	return a != "" && b != "" && strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
 
 // LooseMode is always false on Windows: Go reports writable files as 0666
 // whatever their ACL says, and the files agent-bus checks live in the user's

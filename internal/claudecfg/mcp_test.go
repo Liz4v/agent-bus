@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,7 @@ func TestRegistrationsAcrossScopes(t *testing.T) {
 	    "other": {"type":"stdio","command":"other","args":["serve"]}
 	  },
 	  "projects": {
-	    "`+cwd+`": {"mcpServers": {"renamed": {"command":"C:\\bin\\agent-bus.exe","args":["shim","--broker=https://c.example"]}}},
+	    `+jsonString(cwd)+`: {"mcpServers": {"renamed": {"command":"C:\\bin\\agent-bus.exe","args":["shim","--broker=https://c.example"]}}},
 	    "/elsewhere": {"mcpServers": {"agent-bus": {"command":"x"}}}
 	  }
 	}`)
@@ -54,6 +55,23 @@ func TestRegistrationsAcrossScopes(t *testing.T) {
 	}
 	if proj.Scope != ScopeProject || proj.Broker != "https://p.example" || !strings.HasSuffix(proj.File, ".mcp.json") {
 		t.Errorf("project: %+v", proj)
+	}
+}
+
+// Claude Code on Windows keys projects as C:/dir (and sometimes c:/dir), while
+// the process sees C:\dir.
+func TestRegistrationsWindowsProjectKeySpelling(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("path spelling rules of Windows")
+	}
+	dir := t.TempDir()
+	cwd := filepath.Join(dir, "proj")
+	key := strings.ToLower(filepath.ToSlash(cwd))
+	cj := filepath.Join(dir, ".claude.json")
+	write(t, cj, `{"projects":{`+jsonString(key)+`:{"mcpServers":{"agent-bus":{"command":"agent-bus","args":["shim"]}}}}}`)
+	regs, err := Registrations(cj, cwd)
+	if err != nil || len(regs) != 1 || regs[0].Scope != ScopeLocal {
+		t.Fatalf("regs %+v, err %v", regs, err)
 	}
 }
 

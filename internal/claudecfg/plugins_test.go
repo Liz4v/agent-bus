@@ -63,7 +63,7 @@ func TestPluginsOnlyTheApplicableRecordCounts(t *testing.T) {
 		t.Errorf("%+v", info)
 	}
 	// ... and one for this cwd counts
-	e.installed(t, `{"version":2,"plugins":{"agent-bus@agent-bus":[{"scope":"local","projectPath":"`+e.cwd+`","installPath":"/c/p"}]}}`)
+	e.installed(t, `{"version":2,"plugins":{"agent-bus@agent-bus":[{"scope":"local","projectPath":`+jsonString(e.cwd)+`,"installPath":"/c/p"}]}}`)
 	if info := Plugins(e.paths.PluginsRoot(), e.paths.SettingsPaths(e.cwd), e.cwd); info.State != PluginInstalled {
 		t.Errorf("%+v", info)
 	}

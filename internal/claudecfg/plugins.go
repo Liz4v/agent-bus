@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Liz4v/agent-bus/internal/platform"
 )
 
 // PluginState is what is known about the agent-bus plugin.
@@ -72,9 +74,7 @@ func parsePluginFile(data []byte) (map[string][]pluginRecord, bool) {
 	return out, true
 }
 
-func samePath(a, b string) bool {
-	return a != "" && b != "" && filepath.Clean(a) == filepath.Clean(b)
-}
+func samePath(a, b string) bool { return platform.SamePath(a, b) }
 
 // Plugins finds the installed agent-bus plugin (an id starting "agent-bus@")
 // that applies to cwd: user scope installs, and project or local installs

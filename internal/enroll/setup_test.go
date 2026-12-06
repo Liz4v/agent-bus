@@ -53,7 +53,11 @@ func newSetupFx(t *testing.T, input string) *setupFx {
 	t.Setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", "")
 	f.exe = filepath.Join(base, "bin", "agent-bus")
 	mustWrite(t, f.exe, "binary", 0o755)
-	claudeBin := filepath.Join(base, "bin", "claude")
+	claudeName := "claude"
+	if runtime.GOOS == "windows" {
+		claudeName = "claude.exe" // the only form FindClaude accepts there
+	}
+	claudeBin := filepath.Join(base, "bin", claudeName)
 	mustWrite(t, claudeBin, "cli", 0o755)
 	paths, err := claudecfg.NewPaths()
 	if err != nil {
@@ -66,7 +70,7 @@ func newSetupFx(t *testing.T, input string) *setupFx {
 		Executable: func() (string, error) { return f.exe, nil },
 		LookPath: func(name string) (string, error) {
 			switch name {
-			case "claude":
+			case claudeName:
 				if f.version != "" {
 					return claudeBin, nil
 				}
@@ -79,6 +83,15 @@ func newSetupFx(t *testing.T, input string) *setupFx {
 		Exec: f.fakeClaude,
 	}
 	return f
+}
+
+// written is f.exe as setup writes it into the settings: with forward slashes
+// on Windows.
+func (f *setupFx) written() string {
+	if f.env.GOOS == "windows" {
+		return filepath.ToSlash(f.exe)
+	}
+	return f.exe
 }
 
 func mustWrite(t *testing.T, path, content string, mode os.FileMode) {
@@ -272,7 +285,7 @@ func TestSetupSucceedsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("setup: %v\n%s", err, f.allOutput())
 	}
 	srv := f.registered()
-	if srv.Command != f.exe || strings.Join(srv.Args, " ") != "shim --broker "+setupURL {
+	if srv.Command != f.written() || strings.Join(srv.Args, " ") != "shim --broker "+setupURL {
 		t.Errorf("registered %+v", srv)
 	}
 	calls := f.mcpCalls()
@@ -280,7 +293,7 @@ func TestSetupSucceedsAndIsIdempotent(t *testing.T) {
 		t.Errorf("claude mcp calls: %v", calls)
 	}
 	hooks, err := claudecfg.FindStopHooks([]byte(f.settings()))
-	if err != nil || len(hooks) != 1 || hooks[0].Command != f.exe || !hooks[0].Exec {
+	if err != nil || len(hooks) != 1 || hooks[0].Command != f.written() || !hooks[0].Exec {
 		t.Errorf("hooks %+v %v\n%s", hooks, err, f.settings())
 	}
 	for _, n := range []string{"agent-bus"} {
@@ -342,7 +355,7 @@ func TestSetupReplacesAnEntryAndKeepsItsEnvValuesPrivate(t *testing.T) {
 		t.Fatalf("calls: %v", calls)
 	}
 	srv := f.registered()
-	if srv.Command != f.exe || srv.Env["EXTRA_TOKEN"] != envSecret {
+	if srv.Command != f.written() || srv.Env["EXTRA_TOKEN"] != envSecret {
 		t.Errorf("the extra env was lost: %+v", srv)
 	}
 	if _, ok := srv.Env["AGENT_BUS_URL"]; ok {
@@ -412,7 +425,7 @@ func TestSetupRefusesTheExecHookOnAnOldClaudeCode(t *testing.T) {
 	if matches, _ := filepath.Glob(f.env.Claude.UserSettings() + ".agent-bus-backup-*"); len(matches) != 0 {
 		t.Error("a backup was made for an untouched file")
 	}
-	if f.registered().Command != f.exe || claudecfg.InspectSkill(f.env.Claude.Skills(), "agent-bus").Status != claudecfg.SkillOurs {
+	if f.registered().Command != f.written() || claudecfg.InspectSkill(f.env.Claude.Skills(), "agent-bus").Status != claudecfg.SkillOurs {
 		t.Error("the MCP and skills steps should still be done")
 	}
 }
@@ -432,7 +445,7 @@ func TestSetupLeavesInvalidSettingsAlone(t *testing.T) {
 	if !strings.Contains(f.allOutput(), `"args": ["hook", "stop"]`) {
 		t.Errorf("no snippet printed:\n%s", f.allOutput())
 	}
-	if f.registered().Command != f.exe {
+	if f.registered().Command != f.written() {
 		t.Error("the MCP step should still run")
 	}
 }

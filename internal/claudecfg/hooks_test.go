@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -161,9 +162,7 @@ func TestWriteSettings(t *testing.T) {
 	if err != nil || !res.Changed || res.Backup != "" {
 		t.Fatalf("create: %+v %v", res, err)
 	}
-	if runtimeMode(t, path) != 0o600 {
-		t.Errorf("mode %v", runtimeMode(t, path))
-	}
+	checkMode(t, path, 0o600, "created")
 	// equal bytes: nothing happens
 	res, err = WriteSettings(path, []byte("{}\n"), now)
 	if err != nil || res.Changed || res.Backup != "" {
@@ -183,12 +182,8 @@ func TestWriteSettings(t *testing.T) {
 	if b, _ := os.ReadFile(res.Backup); string(b) != "{}\n" {
 		t.Errorf("backup content %q", b)
 	}
-	if runtimeMode(t, res.Backup) != 0o600 {
-		t.Errorf("backup mode")
-	}
-	if runtimeMode(t, path) != 0o640 {
-		t.Errorf("mode not kept: %v", runtimeMode(t, path))
-	}
+	checkMode(t, res.Backup, 0o600, "backup")
+	checkMode(t, path, 0o640, "mode not kept")
 	// the same second again: the first backup is never overwritten
 	res2, err := WriteSettings(path, []byte(`{"a":2}`), now)
 	if err != nil || res2.Backup == res.Backup {
@@ -199,13 +194,17 @@ func TestWriteSettings(t *testing.T) {
 	}
 }
 
-func runtimeMode(t *testing.T, p string) os.FileMode {
+// checkMode checks p's permission bits. Not on Windows, where Go reports
+// 0666 or 0444 whatever the ACL says.
+func checkMode(t *testing.T, p string, want os.FileMode, what string) {
 	t.Helper()
 	fi, err := os.Stat(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fi.Mode().Perm()
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != want {
+		t.Errorf("%s: mode %v, want %v", what, fi.Mode().Perm(), want)
+	}
 }
 
 func TestWriteSettingsFollowsSymlink(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -124,10 +125,12 @@ func resolved(dir string) string {
 
 // spellings lists the ways dir may be written: as given, symlink-resolved,
 // and on macOS with and without the /private prefix of /var, /tmp and /etc.
+// The sandbox exists only on Linux and macOS, so paths are compared with
+// forward slashes (package path), whatever the host.
 func spellings(dir, goos string) []string {
-	out := []string{filepath.Clean(dir)}
+	out := []string{path.Clean(dir)}
 	if r := resolved(dir); r != dir {
-		out = append(out, filepath.Clean(r))
+		out = append(out, path.Clean(r))
 	}
 	if goos == "darwin" {
 		for _, d := range append([]string(nil), out...) {
@@ -157,7 +160,7 @@ func expandHome(p string) string {
 // directory or one of its parents, compared by whole path components.
 func socketsCover(entries []string, wakeDir, goos string) bool {
 	for _, e := range entries {
-		e = filepath.Clean(expandHome(e))
+		e = path.Clean(expandHome(e))
 		for _, d := range spellings(wakeDir, goos) {
 			if d == e || strings.HasPrefix(d, strings.TrimSuffix(e, "/")+"/") {
 				return true
