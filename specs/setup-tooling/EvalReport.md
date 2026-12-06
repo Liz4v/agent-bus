@@ -47,8 +47,15 @@
 - E2: CLAUDE.md wording only.
 - E1: install.ps1 uses a unique `.old` name per upgrade, removes stale `.old*` files best-effort, and gets a test (user decision).
 
+## Round 2 (after fix commit 147b7df)
+
+- E1 verified: install.ps1 now uses a unique `agent-bus.exe.old-<guid>` name, removes stale `.old*` best effort, and the stale-running case has a test (`TestInstallPSSecondUpgradeWithStaleOldStillRunning`; Windows-only, compiles under `GOOS=windows go vet`, skipped here, so still part of the E4 manual check).
+- E2 verified: the CLAUDE.md platform bullet now names the injected-GOOS branches in enroll, doctor and claudecfg.
+- Sensors re-run: go vet (linux, windows), gofmt, `go test -race -cover ./...` all clean; coverage unchanged.
+- Remaining: E3 and E4 accepted with stated reasons (above). E4 stays a manual check on a real Windows machine and a real tag release.
+
 ## Verdict
 
 - [ ] **PASS**
-- [x] **PARTIAL PASS** — E1 and E2 go back to the coder, so no archive yet
+- [x] **PARTIAL PASS** — E1 and E2 fixed and verified; E3 and E4 accepted with reasons; archived, not pushed
 - [ ] **FAIL**
