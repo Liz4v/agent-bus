@@ -53,6 +53,28 @@ without a login. Also out: launchd units, the release workflow itself (no
 release exists yet; M9 serves local assets), Intel Macs unless the
 `macos-15-intel` runner is chosen.
 
+## Connecting to the runner
+
+1. On a fork you own, add an auth key from your tailnet as the `TS_AUTHKEY`
+   secret (Tailscale admin, Settings, Keys: reusable and ephemeral; a secret
+   is read when the job starts, so set it before dispatching).
+2. Dispatch: `gh workflow run macos -R <you>/agent-bus --ref macos -f checks=false`
+   (`checks=false` skips gofmt, vet and the tests: the session is up in about
+   two minutes).
+3. Find the runner: `tailscale status | grep agent-bus-macos-<run id>`.
+4. `ssh -i <the key in authorized_keys> -p 2222 runner@<its 100.x address>`.
+   The job's environment (Go, the checkout) is loaded for SSH commands.
+5. If a VPN on your machine drops tailnet traffic (Mullvad's lockdown does),
+   run a second, userspace `tailscaled` as your user and go through it:
+   `tailscaled --tun=userspace-networking --socket=<dir>/ts.sock --statedir=<dir> --port=0 &`,
+   `tailscale --socket=<dir>/ts.sock up` (log in with the printed link), then
+   `ssh -o ProxyCommand="tailscale --socket=<dir>/ts.sock nc %h %p" ...`.
+6. `touch /tmp/done` on the runner ends the job; so do 30 minutes (input
+   `idle_minutes`) without an SSH connection.
+
+Long-running processes (broker, drivers) live in a tmux session on the runner
+(`brew install tmux`), which also gives the TTY-gated commands a real terminal.
+
 ## Setup
 
 Every step runs on the runner over SSH, from the checkout.

@@ -20,10 +20,10 @@
 |---------|--------|-------|
 | M1 Build and toolchain | ✅ ⚠️ | gofmt, vet (+windows), `just test -race` pass; arm64 Mach-O, `adhoc,linker-signed`; version `v0.1.0+dev.<rev7>` = `just version`; `just` cross recipes work; darwin-amd64 runs under Rosetta. M1.6: finding F1 |
 | M2 Broker | ✅ | starts, key and control.sock 0600; `fingerprint` with and without sudo; 104-byte control path refused with a clear message (99 works); `kill -9` + restart replaces the stale socket, same fingerprint; `recover` prints a code |
-| M3 Enrollment | ⏳ | |
-| M4 Shim | ⏳ | |
-| M5 wake/wait | ⏳ | |
-| M6 Stop hook | ⏳ | |
+| M3 Enrollment | 🔶 ❌→✅ | M3.1 claim in a real TTY ✅ (files 0700/0600; the claim code is echoed, as on Linux: by design); M3.2 a pipe is refused ✅, `</dev/null` was accepted: **F2, fixed in f74abd7** and verified on the runner; M3.3 invite ✅; M3.4 register + approval (through `admin_approve`) ✅; M3.9 default broker for `status` ✅. M3.5–M3.8 pending (human-only commands, see below) |
+| M4 Shim | ✅ | 17/11 tools; wake dir `$TMPDIR/agent-bus-501` 0700, sockets 0600, index file, 84-byte path; send/read, first-contact, untrusted framing, delete on read; name rules (case, reserved, self); `TMPDIR` unset → `/tmp` (symlink to `/private/tmp`) accepted; long `TMPDIR` → no wake socket, clear text (nit F3); clean exit and SIGTERM → `peer_left` at once; `kill -9` → `peer_disconnected` after ~62 s; broker frozen 90 s → shims recover; no `--broker`: one file used, two refused with both URLs, `AGENT_BUS_URL` wins |
+| M5 wake/wait | ✅ | `wait` exits 0 with names only (content never printed); armed state shown by `wake_command`; no name and no room → exit 1; shim exit → exit 1 "went away"; killed `wait` → hook says not armed; binary path with spaces: quoted command works as printed |
+| M6 Stop hook | ✅ | ancestry through `sysctl kern.proc.pid` works through 1 and 4 `sh` levels; `background_tasks` path from outside the tree, also with a quoted path with spaces; fail open on garbage; wrapper with `exec` found, without `exec` not found (as documented); hook with another `TMPDIR` than the shim finds nothing through ancestry (expected; see M12/M13); hostmaster subscribed with no name is reminded |
 | M7 Rooms | ⏳ | |
 | M8 Hermes | ⏳ | |
 | M9 install.sh | ⏳ | |
@@ -44,6 +44,31 @@ downloaded with a browser (instead of `install.sh`, whose `curl` sets no
 quarantine) is expected to be blocked. The README should say: use
 `install.sh`, or run `xattr -d com.apple.quarantine <path>` on a binary
 downloaded with a browser.
+
+### F2 (security, fixed in f74abd7) `/dev/null` passed the human-only terminal gate
+
+`enroll.isTerminal` accepted any character device. `/dev/null` is one, and it
+is the stdin of Claude Code's Bash tool (checked: `/proc/self/fd/0 ->
+/dev/null`). On the runner, `agent-bus register ... --fingerprint ... --invite
+... </dev/null` over SSH with no TTY registered `bob` (the invite command asks
+nothing). The same gate guards `pin`, `unpin`, `claim`, `setup` and `admin`,
+so an agent could also run the admin commands that do not prompt. Not
+macOS-specific (Linux the same; Windows `NUL` too). Fix: `isatty.IsTerminal`;
+`TestIsTTYReaderRejectsNonTerminals` fails before the fix and passes after;
+on the runner the same command is now refused and creates nothing.
+
+### F3 (nit) The wake socket length message says "about 108 bytes"
+
+`internal/shim/wake.go`: the check is at 100 bytes and macOS's limit is 104;
+the fixed-socket path message already says "limit 100 bytes".
+
+## Pending: human-only steps
+
+Claude Code's auto-mode classifier refuses to let the tester (an agent) run
+human-only commands (`admin ...`, and so `setup`, `pin`, `unpin`) even against
+the test broker. These steps need a person or an explicit permission: M3.5
+(`pin` mismatch, `unpin`), M3.6 and M3.7 (`pin` into the default and a spaced
+config dir), M10.2–M10.9 (`setup`, `setup --remove`).
 
 ## Harness notes (not product findings)
 
