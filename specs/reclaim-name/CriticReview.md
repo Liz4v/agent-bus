@@ -2,6 +2,44 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 4 — 2026-12-05
+
+**Summary:** Round 3's fixes hold: Step 20 gives the `name_taken` check a shim of another account, D10 keeps "(room X)" for the three tests that assert it, and Step 27 covers the Hermes "One account, one seat" bullet. A fresh pass re-read `ClaimName`, `ReleaseName`, `depart`, `deleteSession` (the reason switch; `reasonReplaced` skips `leaveRoom`), `enqueue`/`bump`/`wakeOnly`, `Sync` (`id > After`, ack `id <= ack`), the sweeper (`sweepSession` reconnect test, the reap re-check, `setDisconnected`), `Tracker.Get`/`Forget`/`Init`, `JoinRoom`'s takeover branch, the server handlers (`decode` accepts unknown fields), the shim's `withSessionOpt`, `DropAfter401`, `drop`, `replacedNotice`, `room_join`'s `ReplacedPending` guard, the mirror's ack-on-`Commit` (so an unread row stays on the broker until the agent reads it, which the e2e count of 1 needs), `wake.go`'s `PeekNotice` (the pending flag survives the `wait` output), the shim stub broker in `negotiate_test.go` (it serves `/v1/name`), and every test that claims a held name (broker, client and e2e all use separate accounts; `TestHermesWakeEndToEnd` re-claims after a clean exit). No blockers. One warning in the shim: a replaced window's **plain** `claim_name` was neither guarded nor kept from retrying, so it could take the name back by itself from a newer session that looks disconnected. One docs warning: after a takeover the partners see no `first-contact` from the new session, which the README, the skill and CLAUDE.md state as a per-session rule. Security: none beyond W2 (wording). Data integrity: none found. Scope: none found. Parallelisation: none found (the fixes stay inside Steps 16, 20, 22, 25, 27, 28).
+
+### Carried over from Round 3
+None (round 3 left no decisions).
+
+### Blockers (applied)
+None.
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness / Rules | D9 guarded only a claim **with** `takeover` against `ReplacedPending`, and kept the plain claim's retry of a `session_replaced` 401 because "the newer holder is connected". That premise fails: once the mirror has seen the 401 (its long-poll is woken by `wakeOnly` at once), the token is cleared, so the next plain `claim_name` registers a fresh session with no 401 at all, and if the newer session looks disconnected (laptop asleep over 60 s) D3 takes the name back automatically. The replaced notice is only prepended to that result, after the fact. That is the reclaim "on its own" the Analyst rules out (Q10 rule; edge case "Old session comes back"). `room_join` already refuses any join while the notice is pending and never retries a `session_replaced` 401. | Architect.md D9 (guard and no-retry for every claim, one "Not claimed" text) and Risk 5; tasks.md Steps 16 and 20 |
+| W2 | Completeness (docs) / Security | The partnership moves with a takeover (Analyst), so a partner's first text from the new session is not flagged `first-contact`. README "Security model" ("the first text from a session that has not written before is flagged"), README line 265, SKILL.md workflow step 8 and CLAUDE.md's "Behaviours" line state the flag per session. CLAUDE.md requires the README security model and the skill to match the code. | tasks.md Steps 25, 27 and 28 |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Correctness (text) | D11's "came with the seat (N unread ...): call read" had no zero case, unlike D9's claim text. | Architect.md D11; tasks.md Step 22 |
+| N2 | Correctness (text) | After `ReplacedKeep` (24 h) an old token gets a plain 401, and the generic expiry notice says "Claim it again with claim_name if the user still wants it", which could lead to an auto takeover of a newer session that is asleep. | Skipped: existing text, conditioned on the user, and only after 24 h; the D10 notice covers the window in which the replaced window is likely still in use. |
+| N3 | Testing | Step 13's HTTP tests cover the explicit takeover and the refusal but not the automatic path through `Seen: s.tracker.Get`. | Skipped: the store tests (Step 11, "Liveness via Seen") cover the rule, and the server only passes `tracker.Get` through; the e2e test exercises the real wiring for the explicit path. |
+
+### Decisions (for the user)
+None.
+
+### Overrides earlier rounds
+- Round 1 W2 kept `withSession`'s retry for a plain claim ("a replaced shim's plain retry is safe"), and Step 20 planned a test that a plain claim still retries after a `session_replaced` 401. W1 here undoes both: every claim uses `withSessionOpt(ctx, false, ...)` and is refused once while the replaced notice is pending. Final state: Architect.md D9, tasks.md Steps 16 and 20. A plain 401 that is not `session_replaced` still retries, as before.
+
+### Residual risks (couldn't be verified offline)
+- A replaced window whose agent ignores the notice and claims again on the next call (the guard refuses only once, like `room_join`) can still take the name back from an asleep newer session. This is the agent disobeying the skill, as for `room_join`.
+- The rest as in rounds 1-3 (old shims' replaced text, duplicate `registration_pending` for a hostmaster with two subscribed sessions, the `Seen` mutex inside the write transaction).
+
+### Verdict
+Approved
+
+---
+
 ## Round 3 — 2026-12-05
 
 **Summary:** Round 2's fixes hold (Step 5 updates `TestFeaturesListsRoomsAndInvites`, D10 forbids a plain reclaim too, the missing-feature refusal is in Steps 25 and 27, the log line is tested on both paths). A fresh pass re-checked the design against the code: `ClaimName`'s order, `depart`'s early return for a nameless session, `deleteSession`'s reason switch (a new `reasonNameTaken` must map to `LeaveEnded`; `reasonReplaced` falls through with no `leaveRoom`), `leaveRoom` and `members` (no session name involved, so nulling the old name first is safe), the inbox `AUTOINCREMENT` ids and `Sync`'s `id > After` / `id <= ack`, `setDisconnected` (sends to the partners of that moment), `Tracker.Init`/`Get`/`Forget`, `_txlock=immediate`, `decode` (no `DisallowUnknownFields`), and `JoinRoom`'s takeover branch and log. One blocker: the shim test harness gives every `newShim` the same account, so an existing assertion that a second shim gets "already in use" turns into `name_own_session`. The warnings are about texts: D10's notice dropped the room name that three existing tests assert, and the README's Hermes "Limits" bullet describes the old room-takeover outcome. Security: none found (the other-account answer is decided before anything else about the holder is read; the account comes from the session row). Data integrity: none found. Scope: none found. Parallelisation: none found (the B1 fix stays inside Step 20's file).

@@ -74,8 +74,8 @@
 ### Layer: Shim
 - [ ] Step 16: `internal/shim/tools.go` (D9):
   - add `claimArgs.Takeover` with its jsonschema text;
-  - in `claimName`: the `ReplacedPending` refusal for a takeover; the `RequireFeature(FeatureNameTakeover)` gate inside the session call, only when `takeover` is set; send with `ClaimNameWith`;
-  - a claim with `takeover` runs through `withSessionOpt(ctx, false, ...)` (no retry of a `session_replaced` 401; answer "Not claimed. Claim with takeover only if the user asks you to." with the notice prepended). A plain claim keeps `withSession` (D9);
+  - in `claimName`: the `ReplacedPending` refusal for every claim, plain or with `takeover` (D9, Critic round 4 W1); the `RequireFeature(FeatureNameTakeover)` gate inside the session call, only when `takeover` is set; send with `ClaimNameWith`;
+  - every claim runs through `withSessionOpt(ctx, false, ...)` (no retry of a `session_replaced` 401; answer "Not claimed. Call claim_name again only if the user asks you to." with the notice prepended). Any other 401 still retries once (D9);
   - texts: the `name_own_session` text, the takeover success text with and without unread rows, the plain success unchanged;
   - descriptions: `claim_name` mentions the automatic takeover of a disconnected session of the same account, and that `takeover` ends a live one and needs the user's agreement; `release_name` notes that a newer session of the account can also take the name over;
   - add a `missingFeatureText` case for `name_takeover`.
@@ -90,14 +90,14 @@
   - a plain claim against that broker still works;
   - `name_own_session` gives the shim's text with "Ask the user" and "takeover: true";
   - the takeover success text contains the unread count and "call read", and leaves that out when the count is 0;
-  - a takeover while `ReplacedPending` is refused without a request;
-  - a takeover whose first attempt gets 401 `session_replaced` is not retried (exactly one claim request reaches the broker) and answers "Not claimed" with the replaced notice; a plain claim in the same situation still retries on a fresh session;
+  - a claim while `ReplacedPending` is refused without a request, both with `takeover` and plain, and the next claim after the notice was delivered is sent;
+  - a claim whose first attempt gets 401 `session_replaced` is not retried (exactly one claim request reaches the broker) and answers "Not claimed" with the replaced notice, both with `takeover` and plain; a plain claim whose first attempt gets a plain 401 `unauthorized` still retries on a fresh session (Critic round 4, W1);
   - the `claim_name` tool schema lists `takeover`;
   - update the existing `TestInvalidNamesAndBadArgs` (line 168): `newShim` gives every shim the one `"shared"` account (`newTestBroker`, `session_test.go:101`), so shim `b` claiming `ALICE` while `a` holds it now gets `name_own_session`, not "already in use". Give the `name_taken` check a shim of another account (`newShimWith(t, tb, tb.newClient(tb.user("other")), nil, false)`) and keep "already in use"; the same-account case is the `name_own_session` check above (Critic round 3, B1).
 
   Done: `go test -race ./internal/shim` passes.
 - [ ] Step 21: `internal/shim/session_test.go`: update the replaced-notice assertions to the new text (both causes, "unless the user asks", and it names both `claim_name` and `room_join`). A replaced drop with unread rows says "no longer in this session" and not "discarded"; an account-gone drop still says "discarded". Done: test passes.
-- [ ] Step 22: `internal/shim/roomtext_test.go`: a view with `TookName` renders the sentence with the count; a hostile `TookName` is neutralised by `safeName`. Done: test passes.
+- [ ] Step 22: `internal/shim/roomtext_test.go`: a view with `TookName` renders the sentence with the count, and without the count and "call read" when `TookUnread` is 0 (D11); a hostile `TookName` is neutralised by `safeName`. Done: test passes.
 - [ ] Step 23: `internal/shim/room_test.go`: update the assertions on the replaced flow and the `room_join` description that changed. Done: test passes.
 
 ### Layer: End to End
@@ -125,6 +125,7 @@
   - the Facts bullets on room takeover and name lifetime.
   - "Avoid": the line "Calling `room_join` again after a "replaced" notice" also covers claiming that name again with `claim_name` (plain or with `takeover`: a plain claim takes the name over by itself once the newer session looks disconnected); add "Using `takeover: true` without the user's agreement".
   - the capability bullets (the "room tool saying the broker does not support meeting rooms" one): a `claim_name` with `takeover` can be refused the same way (the broker lacks `name_takeover`): tell the user the hostmaster must upgrade the broker; a plain `claim_name` still works. Match the `missingFeatureText` case from step 16 (CLAUDE.md: refusal texts vs both skills).
+  - workflow step 8 ("First contact"): the flag marks the first text from a sender the agent has not exchanged messages with; after a same-account takeover the partnership carries over, so a reply from the new session under the same name is not flagged (Critic round 4, W2).
   - check every tool argument against `tools.go`.
 
   Done: text matches the code.
@@ -137,10 +138,11 @@
   - "Addressing": a name's lifetime, including a takeover by the same account.
   - Hermes "Limits", "One account, one seat" (line 382): it says a child's `room_join` ends the gateway's session and "its name and unread messages go". Now, when the child holds no name, the gateway's name and unread messages move to the child (and are lost to the gateway; a child that then exits cleanly releases the name with `peer_left`). Also state that a child's `claim_name` of the gateway's name gets the own-session answer while the gateway is connected (Critic round 3, W2).
   - "Standing instructions for the agent" (Hermes): the prompt explains the own-session answer and asks the user before using `takeover`; the "old session keeps the name for up to about 6 minutes" sentence goes.
-  - "Security model", "Names": a takeover only ever concerns the caller's own account; the answer about another account's name is unchanged (`name_taken`, same bytes). The sentence "neither names the holder's account" stays true but now has a nuance to state: a refused claim tells the caller whether the holder is its own account (`name_own_session`) or another one (`name_taken`), never which other account and never whether that holder is connected. A takeover is logged at INFO without tokens.
+  - "Security model", "Names": a takeover only ever concerns the caller's own account; the answer about another account's name is unchanged (`name_taken`, same bytes). The sentence "neither names the holder's account" stays true but now has a nuance to state: a refused claim tells the caller whether the holder is its own account (`name_own_session`) or another one (`name_taken`), never which other account and never whether that holder is connected. A takeover is logged at INFO without tokens. The `first-contact` sentence ("the first text from a session that has not written before is flagged") gets the nuance that a same-account takeover carries the partnership over, so the partners of the old session see no `first-contact` from the new one; the sender's verified account is unchanged (Critic round 4, W2).
+  - "The agent workflow", the `first-contact` sentence (line 265): the same nuance, in one clause.
 
   Done: every stated behaviour matches the code.
-- [ ] Step 28: `CLAUDE.md`: Architecture, the feature names (`rooms`, `invites`, `name_takeover`); `replaced` holds tokens of sessions a seat or name takeover ended; `names.go` also holds the takeover. Done: text matches the code.
+- [ ] Step 28: `CLAUDE.md`: Architecture, the feature names (`rooms`, `invites`, `name_takeover`); `replaced` holds tokens of sessions a seat or name takeover ended; `names.go` also holds the takeover; in "Behaviours that span several files", the first-contact sentence notes that a same-account takeover carries the partnership over (Critic round 4, W2). Done: text matches the code.
 
 ### Layer: Verification
 - [ ] Step 29: Run `gofmt -l .` (empty), `go vet ./...`, `GOOS=windows go vet ./...` and `just test`. Grep `skills/`, `README.md` and the shim texts for "6 minutes" and "retry later" (none left about names). Done: all pass.
