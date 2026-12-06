@@ -97,8 +97,34 @@ func TestInstallPSUpgradeRenamesTheOldExe(t *testing.T) {
 	if code, out := runInstallPS(t, rel, dir); code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "agent-bus.exe.old")); string(b) != "old" {
+	olds, _ := filepath.Glob(filepath.Join(dir, "agent-bus.exe.old*"))
+	if len(olds) != 1 {
+		t.Fatalf("want one .old file, got %v", olds)
+	}
+	if b, _ := os.ReadFile(olds[0]); string(b) != "old" {
 		t.Errorf("the old exe was not kept as .old: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "agent-bus.exe")); string(b) == "old" || len(b) == 0 {
+		t.Error("the new exe is not in place")
+	}
+}
+
+func TestInstallPSSecondUpgradeWithStaleOldStillRunning(t *testing.T) {
+	rel := newRelease(t)
+	rel.publish("/latest/download", windowsAsset(), buildFakeExe(t, "v9.9.9"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agent-bus.exe"), []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A previous upgrade's .old that a running shim keeps open: it cannot be deleted.
+	stale := filepath.Join(dir, "agent-bus.exe.old")
+	f, err := os.OpenFile(stale, os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if code, out := runInstallPS(t, rel, dir); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "agent-bus.exe")); string(b) == "old" || len(b) == 0 {
 		t.Error("the new exe is not in place")

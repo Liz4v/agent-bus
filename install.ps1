@@ -9,7 +9,7 @@
 #
 # The binary is downloaded with SHA256SUMS and checked before anything is
 # installed. A running agent-bus.exe cannot be overwritten, but it can be
-# renamed, so an upgrade renames it to agent-bus.exe.old first.
+# renamed, so an upgrade renames it to a unique agent-bus.exe.old-* first.
 
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 on an older .NET may not offer TLS 1.2, which GitHub requires.
@@ -83,13 +83,14 @@ try {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $target = Join-Path $dir 'agent-bus.exe'
     $new = Join-Path $dir 'agent-bus.exe.new'
-    $old = Join-Path $dir 'agent-bus.exe.old'
+    # a unique name per upgrade, so a previous .old that is still running cannot block this one
+    $old = Join-Path $dir ('agent-bus.exe.old-' + [Guid]::NewGuid().ToString('N'))
     Copy-Item -Force -Path (Join-Path $tmp $asset) -Destination $new
-    # 1. drop an older .old; it fails while that file is still running, which is fine
-    if (Test-Path $old) { Remove-Item -Force $old -ErrorAction SilentlyContinue }
+    # 1. drop stale .old files from earlier upgrades, best effort (one still running stays)
+    Get-ChildItem -Path $dir -Filter 'agent-bus.exe.old*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue }
     # 2. a running exe can be renamed, not overwritten
     if (Test-Path $target) {
-        if (Test-Path $old) { Remove-Item -Force $new -ErrorAction SilentlyContinue; Fail "$old is still in use; close the programs running agent-bus and try again" }
         Move-Item -Force -Path $target -Destination $old
     }
     # 3. the new file takes its place
