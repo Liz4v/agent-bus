@@ -7,7 +7,7 @@
 
 | Item | Value |
 |------|-------|
-| Runs | checks: every run on `macos` (all green); sessions: fork runs 47611629543, 47612686322, 47666426620 |
+| Runs | checks: every push to `macos` (all green); SSH sessions: three dispatched runs on a fork that holds the `TS_AUTHKEY` secret |
 | Runner | macOS 26.7.2 (25G332), Apple M1 (Virtual), arm64; GitHub `macos-latest` |
 | `TMPDIR` | `/var/folders/q2/.../T/` (49 chars) |
 | Volume | APFS, case-insensitive |
@@ -41,9 +41,9 @@
 sets it: `rejected`. Over SSH (no GUI session) the binary still ran, so the
 runner cannot show the Terminal dialog, but on a desktop Mac a release binary
 downloaded with a browser (instead of `install.sh`, whose `curl` sets no
-quarantine) is expected to be blocked. The README should say: use
-`install.sh`, or run `xattr -d com.apple.quarantine <path>` on a binary
-downloaded with a browser.
+quarantine) is expected to be blocked. The README's install step now says
+so: use `install.sh`, or run `xattr -d com.apple.quarantine <path>` on a
+binary downloaded with a browser (checked: that removes the flag).
 
 ### F2 (security, fixed in f74abd7) `/dev/null` passed the human-only terminal gate
 
