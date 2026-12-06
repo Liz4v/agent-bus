@@ -125,6 +125,22 @@ func TestClaudePluginOnly(t *testing.T) {
 	}
 }
 
+// TestClaudePluginCarriesHostmasterSkill: the plugin's root is the
+// repository, so it carries both skills. Telling a hostmaster with the plugin
+// to run install-skills --hostmaster would add a second copy.
+func TestClaudePluginCarriesHostmasterSkill(t *testing.T) {
+	url := "https://one.example:7700"
+	f := newFx(t)
+	f.unixOnly()
+	f.broker(url, true, true)
+	writeFile(t, hostFile(t, f, url), `{"url":"`+url+`","fingerprint":"SHA256:pinned","credential":"`+secret+`","account":"alice","hostmaster":true}`, 0o600)
+	f.installPlugin("/home/u/.local/bin/agent-bus\n", nil)
+	_, out := f.run("", "")
+	if l := line(t, out, "OK  ", "skill "+skills.Hostmaster); !strings.Contains(l, "plugin carries it") {
+		t.Errorf("hostmaster skill with the plugin: %s", l)
+	}
+}
+
 func TestClaudePluginLauncherFindsNoBinary(t *testing.T) {
 	f := newFx(t)
 	f.unixOnly()

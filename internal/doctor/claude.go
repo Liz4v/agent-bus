@@ -324,11 +324,11 @@ func (e *Env) checkSkills(st *state, cs *claudeState) []Check {
 				Fix: "if it is out of date, move it away and run agent-bus install-skills"})
 		default:
 			switch {
+			case cs.pluginActive: // the plugin carries both skills, the hostmaster's too
+				out = append(out, Check{Area: area, Level: OK, Msg: "not installed as a user skill; the plugin carries it"})
 			case n == skills.Hostmaster:
 				out = append(out, Check{Area: area, Level: Warn, Msg: "this account is the hostmaster, but the hostmaster skill is not installed",
 					Fix: "agent-bus install-skills --hostmaster"})
-			case cs.pluginActive:
-				out = append(out, Check{Area: area, Level: OK, Msg: "not installed as a user skill; the plugin carries it"})
 			default:
 				out = append(out, Check{Area: area, Level: Warn, Msg: "not installed, so a session doesn't know the agent-bus workflow",
 					Fix: "agent-bus install-skills (or agent-bus setup)"})
