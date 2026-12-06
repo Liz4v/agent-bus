@@ -2,6 +2,49 @@
 
 > Phase 3 — Plan stress-test, in rounds. Newest round first.
 
+## Round 2 — 2026-12-05
+
+**Summary:** Round 1's fixes hold: Step 24b covers both e2e assertions, D9's no-retry path matches `withSessionOpt(ctx, false, ...)` and `room_join`'s `isReplaced` guard, and D10's drop suffix matches `Session.drop`. A fresh pass against the code confirmed the rest of the design: `writeErr` already maps an in-flight long-poll's `unauthorized` to `session_replaced` (so a live window replaced by a claim takeover gets the right notice, as the e2e room test shows), `auth` touches the tracker at both ends of a request and `Forget` makes a late touch harmless, the shim's `SameBuild` view uses this build's own `protocol.Features` (so `name_takeover` is present without a declaration), every non-room inbox kind is one `ReleaseName` already treats as 1-to-1, and the sweeper's guarded `setDisconnected` and reap re-check make a takeover racing a sweep safe. One blocker: a protocol unit test that pins the feature list breaks when step 3 appends the new name, and no step updated it. The warnings: the replaced notice forbade only `claim_name` *with* takeover, but a plain claim also takes the name over on its own once the newer session looks disconnected; the new missing-feature refusal was not in the skill or README, which CLAUDE.md requires; and the Analyst's "log, never a token" rule had no test. Security: none beyond N1 (wording). Data integrity: none found. Scope: none found. Parallelisation: none found.
+
+### Carried over from Round 1
+None (round 1 left no decisions).
+
+### Blockers (applied)
+| ID | Lens | Finding | Where fixed |
+|----|------|---------|-------------|
+| B1 | Verification (test fixtures) | `internal/protocol/features_test.go:83` (`TestFeaturesListsRoomsAndInvites`) asserts `Features` deep-equals `{FeatureRooms, FeatureInvites}`. Step 3 appends `name_takeover`, so `go test ./internal/protocol` and `just test` fail. Step 5 only added assertions. | tasks.md Step 5 |
+
+### Warnings
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| W1 | Correctness / Rules | D10's notice and Step 25's "Avoid" line forbade only `claim_name` with `takeover` after a replaced notice. A plain `claim_name` of that name from the replaced window takes it over by itself as soon as the newer session looks disconnected (its laptop asleep for over 60 s), which is the reclaim "on its own" the Analyst (Q10 rule, edge case "Old session comes back") rules out. D9's "plain retry is safe" still holds for the in-call retry, which happens while the newer session is connected. | Architect.md D10; tasks.md Steps 21 and 25 |
+| W2 | Completeness (docs) | CLAUDE.md requires the `missingFeatureText` refusal texts to match both skills and the README. Step 16 adds a `name_takeover` case, but Steps 25 and 27 did not mention that a `claim_name` with `takeover` can be refused on an old broker. | tasks.md Steps 25 (capability bullet) and 27 ("Versions and capabilities") |
+| W3 | Testing | The Analyst requires an INFO log with account, name and both session ids, and never a token. No step tested the log line. | tasks.md Step 11 (claim path, `Store.SetLogger`) and Step 12 (room path) |
+
+### Notes
+| ID | Lens | Finding | Where fixed / why skipped |
+|----|------|---------|---------------------------|
+| N1 | Security (docs) | With `name_own_session`, a `name_taken` answer now also implies "held by another account". README "Names" still truthfully says the answer never names the account, but it should state the nuance. | tasks.md Step 27 ("Security model") |
+| N2 | Testing | The room path's `peer_reconnected` (D2.6, when the held session was disconnected) was tested only on the claim path. | tasks.md Step 12 |
+| N3 | Verification | `newTestBroker` in the shim tests always serves `protocol.Features`; the fake broker with a configurable feature list is in `internal/shim/negotiate_test.go`. Step 20's "broker without `name_takeover`" case needs it. | tasks.md Step 20 |
+| N4 | Completeness (docs) | On a broker without `name_takeover` the old behaviour stays (a crashed session's name stays held for about 6 minutes), but the new skill text says a restarted session gets its name back at once. | Skipped: the hostmaster skill already says to upgrade the broker first, and the old-broker case is transitional. Step 29's "6 minutes" grep would also fight a caveat. Listed under residual risks. |
+| N5 | Verification | `internal/enroll/enroll_test.go:394` checks the substring "features:   names, rooms, invites"; with `name_takeover` appended it still matches. | No change; recorded in Step 24b so the coder does not hunt for it |
+
+### Decisions (for the user)
+None.
+
+### Overrides earlier rounds
+- none (W1 narrows D10's wording from round 1's design; nothing round 1 fixed is undone)
+
+### Residual risks (couldn't be verified offline)
+- A new shim on a pre-`name_takeover` broker: the skill describes the immediate takeover, but such a broker still answers `name_taken` for up to about 6 minutes after a crash (N4).
+- The hostmaster's admin keeper in a *replaced* window may open a fresh session to restore the admin subscription (existing behaviour after a room takeover). It holds no name, so it cannot take the name back, but it is an extra session to watch for in the e2e logs.
+
+### Verdict
+Blockers fixed, verify next round
+
+---
+
 ## Round 1 — 2026-12-05
 
 **Summary:** The design holds up against the code. Every symbol it builds on exists where it says (`deleteSession`, `depart`'s early return for a nameless session, the `replaced` insert and prune in `JoinRoom`, `Tracker.Get`, `withSessionOpt`, `ReplacedPending`, `RequireFeature`, `missingFeatureText`), the `room_meta IS NULL` filter selects exactly the 1-to-1 rows (every room event and post is enqueued with metadata), copying the inbox rows to fresh ids correctly sidesteps the sync cursor, and the D3 liveness test mirrors the sweeper's own reconnect check. The existing broker, client and shim tests that expect `name_taken` all use a separate account per session, so they keep passing. The two blockers are existing e2e assertions that the planned changes break and that no step covered. The warnings are about the shim: a takeover claim could be retried on a fresh session after a `session_replaced` 401, and a replaced shim's notice would still say its unread messages were discarded when they moved. Security: none found (the other-account answer is checked before anything else is read, the account comes from the session row, no token is logged). Data integrity: none found (one transaction, no schema change, cascades cover the old session's leftovers). Scope: none found. Parallelisation: none found beyond the new step's dependency.

@@ -9,7 +9,7 @@
 - [ ] Step 2: `internal/protocol/rooms.go`: add `RoomView.TookName` (`took_name,omitempty`) and `TookUnread` (`took_unread,omitempty`). Reword the `CodeSessionReplaced` and `ReplacedKeep` comments to cover a name takeover too. Done: builds.
 - [ ] Step 3: `internal/protocol/features.go`: add `FeatureNameTakeover = "name_takeover"` and append it to `Features`. Both requirement lists stay empty. Done: builds.
 - [ ] Step 4: `internal/protocol/protocol_test.go`: a plain `ClaimNameResponse` and `ClaimNameRequest` marshal exactly as before (no new keys); a takeover response carries `taken_over` and `unread`. Done: test passes.
-- [ ] Step 5: `internal/protocol/features_test.go`: `name_takeover` matches the feature pattern and is in `Features`; `BrokerRequires` and `ClientRequires` are empty. Done: test passes.
+- [ ] Step 5: `internal/protocol/features_test.go`: `name_takeover` matches the feature pattern and is in `Features`; `BrokerRequires` and `ClientRequires` are empty. The existing `TestFeaturesListsRoomsAndInvites` (line 83) asserts `Features` deep-equals `{FeatureRooms, FeatureInvites}` and fails once step 3 appends the new name: update it to the three-name list (and rename it to match). Done: `go test ./internal/protocol` passes.
 
 ### Layer: Broker
 - [ ] Step 6: `internal/broker/store.go`:
@@ -47,12 +47,14 @@
   - **Spelling.** A claim takeover uses the claimed spelling.
   - **Race.** Two concurrent same-account claims of a disconnected holder: exactly one takes over, and the other gets `name_own_session`.
   - **Interleaving.** A sweeper reap racing the takeover in either order leaves a consistent state.
+  - **Log.** With a captured logger (`Store.SetLogger`), a takeover writes one INFO `"name taken over"` line with `name`, `account`, `session`, `replaced`, `unread` and `via=claim`, and the line contains neither session token (D6; Analyst: logs never contain a token).
 
   Done: `go test -race ./internal/broker` passes.
 - [ ] Step 12: `internal/broker/rooms_test.go`: update the existing takeover tests.
   - A new session without a name now gets the old name, its unread rows and its partners. No `peer_left` is sent, and `TookName` and `TookUnread` are set in the view. The old spelling is kept.
   - Add: a new session that already holds a name keeps today's behaviour (`peer_left`, unread discarded, `TookName` empty).
   - Add: after a room takeover, `ClaimName` of the moved name is a no-op.
+  - Add: when the held session was marked disconnected, its partners get `peer_reconnected` from the room path too (D2.6), and the `"name taken over"` log line has `via=room` and no token.
   - If `server_rooms_test.go` asserts the old behaviour, fix it in the same step.
 
   Done: `go test -race ./internal/broker` passes.
@@ -84,7 +86,7 @@
 
 ### Layer: Shim Tests
 - [ ] Step 20: `internal/shim/tools_test.go`. Cover:
-  - a claim with `takeover` against a broker without `name_takeover`: refused without a request, missing-feature text naming the hostmaster;
+  - a claim with `takeover` against a broker without `name_takeover`: refused without a request, missing-feature text naming the hostmaster (the fake broker with a configurable feature list is in `negotiate_test.go`, same package; reuse it rather than `newTestBroker`, which always serves `protocol.Features`);
   - a plain claim against that broker still works;
   - `name_own_session` gives the shim's text with "Ask the user" and "takeover: true";
   - the takeover success text contains the unread count and "call read", and leaves that out when the count is 0;
@@ -93,7 +95,7 @@
   - the `claim_name` tool schema lists `takeover`.
 
   Done: `go test -race ./internal/shim` passes.
-- [ ] Step 21: `internal/shim/session_test.go`: update the replaced-notice assertions to the new text (both causes, "unless the user asks"). A replaced drop with unread rows says "no longer in this session" and not "discarded"; an account-gone drop still says "discarded". Done: test passes.
+- [ ] Step 21: `internal/shim/session_test.go`: update the replaced-notice assertions to the new text (both causes, "unless the user asks", and it names both `claim_name` and `room_join`). A replaced drop with unread rows says "no longer in this session" and not "discarded"; an account-gone drop still says "discarded". Done: test passes.
 - [ ] Step 22: `internal/shim/roomtext_test.go`: a view with `TookName` renders the sentence with the count; a hostile `TookName` is neutralised by `safeName`. Done: test passes.
 - [ ] Step 23: `internal/shim/room_test.go`: update the assertions on the replaced flow and the `room_join` description that changed. Done: test passes.
 
@@ -110,7 +112,7 @@
 - [ ] Step 24b: update the existing e2e expectations that this change breaks.
   - `internal/e2e/negotiate_test.go` line 42: the logged `client_features="[rooms invites]"` becomes `[rooms invites name_takeover]` (build the expected string from `protocol.Features` so a later feature does not break it again).
   - `internal/e2e/rooms_test.go` lines 144 and 152: the old replaced notice text "took over this session's seat" becomes a phrase of the D10 text (for example "took over this session's name or room seat").
-  - Validation: `grep -rn "took over this session's seat\|\[rooms invites\]" internal/` returns nothing.
+  - Validation: `grep -rn "took over this session's seat\|\[rooms invites\]" internal/` returns nothing. (`internal/enroll/enroll_test.go:394` checks the substring "features:   names, rooms, invites", which still matches with `name_takeover` appended: no change needed.)
 
   Done: `go test -race ./internal/e2e` passes.
 
@@ -120,7 +122,8 @@
   - step 10: after a restart, `room_join` first, then `claim_name`.
   - step 11: "Replaced" covers a name or a seat, and says do not take either back unless the user asks.
   - the Facts bullets on room takeover and name lifetime.
-  - "Avoid": the line "Calling `room_join` again after a "replaced" notice" also covers `claim_name` with `takeover`; add "Using `takeover: true` without the user's agreement".
+  - "Avoid": the line "Calling `room_join` again after a "replaced" notice" also covers claiming that name again with `claim_name` (plain or with `takeover`: a plain claim takes the name over by itself once the newer session looks disconnected); add "Using `takeover: true` without the user's agreement".
+  - the capability bullets (the "room tool saying the broker does not support meeting rooms" one): a `claim_name` with `takeover` can be refused the same way (the broker lacks `name_takeover`): tell the user the hostmaster must upgrade the broker; a plain `claim_name` still works. Match the `missingFeatureText` case from step 16 (CLAUDE.md: refusal texts vs both skills).
   - check every tool argument against `tools.go`.
 
   Done: text matches the code.
@@ -128,11 +131,11 @@
 - [ ] Step 27: `README.md`. Update:
   - "Clean exit versus crash": drop "cannot reclaim for about 6 minutes"; describe the takeover.
   - "The agent workflow", step 1: the own-session answer.
-  - "Versions and capabilities": `name_takeover` in the feature list.
+  - "Versions and capabilities": `name_takeover` in the feature list; on a broker without it the shim refuses only a `claim_name` with `takeover`, without sending (like a room tool on a broker without rooms).
   - "Takeover" (rooms): the name and its unread messages move when the new session holds none.
   - "Addressing": a name's lifetime, including a takeover by the same account.
   - "Standing instructions for the agent" (Hermes): the prompt explains the own-session answer and asks the user before using `takeover`; the "old session keeps the name for up to about 6 minutes" sentence goes.
-  - "Security model", "Names": a takeover only ever concerns the caller's own account; the answer about another account's name is unchanged and reveals nothing; a takeover is logged at INFO without tokens.
+  - "Security model", "Names": a takeover only ever concerns the caller's own account; the answer about another account's name is unchanged (`name_taken`, same bytes). The sentence "neither names the holder's account" stays true but now has a nuance to state: a refused claim tells the caller whether the holder is its own account (`name_own_session`) or another one (`name_taken`), never which other account and never whether that holder is connected. A takeover is logged at INFO without tokens.
 
   Done: every stated behaviour matches the code.
 - [ ] Step 28: `CLAUDE.md`: Architecture, the feature names (`rooms`, `invites`, `name_takeover`); `replaced` holds tokens of sessions a seat or name takeover ended; `names.go` also holds the takeover. Done: text matches the code.
