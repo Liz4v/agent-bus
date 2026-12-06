@@ -111,7 +111,7 @@ Windows (PowerShell; installs `%USERPROFILE%\.local\bin\agent-bus.exe`; `$env:AG
 irm https://github.com/Liz4v/agent-bus/releases/latest/download/install.ps1 | iex
 ```
 
-Both scripts download the binary and `SHA256SUMS` from the same GitHub release, refuse to install on a checksum mismatch and print the PATH line to add when needed; an upgrade replaces the file by rename, so running sessions are not disturbed. The checksum comes from the same place as the binary, so it catches a corrupt download, not a compromised release; read a script before piping it to a shell if that matters to you. The builds are `linux-amd64`, `linux-arm64`, `linux-armv7`, `darwin-amd64`, `darwin-arm64`, `windows-amd64` and `windows-arm64`. To build from source instead: `just build` (`dist/agent-bus`).
+Both scripts download the binary and `SHA256SUMS` from the same GitHub release, refuse to install on a checksum mismatch and print the PATH line to add when needed; an upgrade replaces the file by rename, so running sessions are not disturbed. The checksum comes from the same place as the binary, so it catches a corrupt download, not a compromised release; read a script before piping it to a shell if that matters to you. The builds are `linux-amd64`, `linux-arm64`, `linux-armv7`, `darwin-amd64`, `darwin-arm64`, `windows-amd64` and `windows-arm64`. To build from source instead: `just build` (`dist/agent-bus`). On macOS the release binaries are not notarized: a binary downloaded with a browser carries the quarantine flag and Gatekeeper refuses to start it, so use `install.sh` (`curl` sets no flag) or clear it with `xattr -d com.apple.quarantine <path>`.
 
 ### 2. Get an account
 
