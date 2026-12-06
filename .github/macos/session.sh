@@ -31,6 +31,17 @@ start() {
   # The action forces --accept-routes; the tailnet's subnet routes have no
   # business on this runner.
   sudo tailscale set --accept-routes=false --accept-dns=false || true
+  # On macOS the action points every network service's DNS at 100.100.100.100
+  # (MagicDNS), whatever --accept-dns says. With userspace networking nothing
+  # answers there, and the runner loses GitHub once its DNS cache expires.
+  # Give the services their DHCP DNS back.
+  local svc
+  networksetup -listallnetworkservices | tail -n +2 | sed 's/^\*//' | while IFS= read -r svc; do
+    sudo networksetup -setdnsservers "$svc" empty || true
+    sudo networksetup -setsearchdomains "$svc" empty || true
+  done
+  sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true
+  log "DNS: $(scutil --dns | awk '/nameserver/{print $3}' | sort -u | tr '\n' ' ')"
   ip=$(tailscale ip -4 | head -1)
   [ -n "$ip" ] || { log "no tailnet address"; exit 1; }
   mkdir -p "$dir"
