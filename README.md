@@ -185,7 +185,7 @@ Add the Stop hook to `~/.claude/settings.json` (see "The Stop hook"), and instal
 - the wake socket directory: usable, or too long a `TMPDIR` or an untrusted directory;
 - Claude Code: the MCP registration (the command exists, same version, the URL), the Stop hook (including the 2.1.139 rule), the plugin (and what its launcher would start), the skills and the Bash sandbox.
 
-Inside Claude Code's Bash tool `doctor` can see a different `TMPDIR` or no network, so some FAILs there become WARNs that say to run it in a terminal.
+Inside Claude Code's Bash tool `doctor` can see a different `TMPDIR` or no network, so some FAILs there become WARNs that say to run it in a terminal. Inside the Bash sandbox it is sure of it: the sandbox sets `SANDBOX_RUNTIME=1` and its own `TMPDIR` (`/tmp/claude`) in every command while the shim runs outside, so the live, wake and sandbox rows say to run `doctor` in a terminal instead of judging what they cannot see. The wait command is not affected: `wake_command` gives it the socket path.
 
 ### Bash sandbox
 

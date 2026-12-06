@@ -197,6 +197,17 @@ func TestLiveUnreachableFailsAndHintsAtTheSandbox(t *testing.T) {
 	if !strings.Contains(out, "Bash sandbox blocking the network") {
 		t.Errorf("no sandbox hint with CLAUDECODE:\n%s", out)
 	}
+
+	// inside the sandbox (its runtime sets SANDBOX_RUNTIME=1) the network
+	// block is certain and the shim is outside it: a WARN, not a FAIL
+	f.vars["SANDBOX_RUNTIME"] = "1"
+	_, out = f.run("", "")
+	if l := line(t, out, "WARN", "live"); !strings.Contains(l, "inside the Bash sandbox") {
+		t.Errorf("in the sandbox: %s", l)
+	}
+	if !strings.Contains(out, "run agent-bus doctor in a terminal") {
+		t.Errorf("no terminal fix in the sandbox:\n%s", out)
+	}
 	if strings.Contains(out, secret) {
 		t.Fatal("credential printed")
 	}
@@ -286,6 +297,24 @@ func TestWakeRows(t *testing.T) {
 		t.Errorf("no terminal note:\n%s", out)
 	}
 	_ = code
+}
+
+// TestWakeInsideTheSandbox: the sandbox gives its commands their own TMPDIR,
+// so the wake directory doctor would compute is not the shim's.
+func TestWakeInsideTheSandbox(t *testing.T) {
+	f := newFx(t)
+	f.env.TempDir = "/tmp/claude"
+	f.vars["SANDBOX_RUNTIME"] = "1"
+	_, out := f.run("", "")
+	if l := line(t, out, "WARN", "wake"); !strings.Contains(l, "cannot be checked from here") || !strings.Contains(l, "/tmp/claude") {
+		t.Errorf("wake in the sandbox: %s", l)
+	}
+	// XDG_RUNTIME_DIR is not changed by the sandbox: the usual check runs
+	f.env.RuntimeDir = shortTemp(t)
+	_, out = f.run("", "")
+	if strings.Contains(out, "cannot be checked from here") {
+		t.Errorf("runtime dir ignored in the sandbox:\n%s", out)
+	}
 }
 
 func TestWakeUntrustedDirFails(t *testing.T) {

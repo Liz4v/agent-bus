@@ -429,6 +429,14 @@ func TestClaudeSandbox(t *testing.T) {
 		t.Errorf("allowed: %s", l)
 	}
 
+	// run from inside the sandbox, its TMPDIR is not the shim's: no verdict
+	f.vars["SANDBOX_RUNTIME"] = "1"
+	_, out = f.run("", "")
+	if l := line(t, out, "WARN", "sandbox"); !strings.Contains(l, "cannot see") || !strings.Contains(out, "in a terminal") {
+		t.Errorf("inside the sandbox: %s", l)
+	}
+	f.vars["SANDBOX_RUNTIME"] = ""
+
 	f.env.GOOS = "windows"
 	_, out = f.run("", "")
 	if strings.Contains(out, "sandbox:") {

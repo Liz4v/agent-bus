@@ -349,6 +349,13 @@ func (e *Env) checkSandbox() []Check {
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = r
 	}
+	if e.inSandbox() && e.RuntimeDir == "" {
+		// The sandbox's TMPDIR is not the shim's, so neither the wake
+		// directory nor the allowUnixSockets advice can be worked out here.
+		return []Check{{Area: "sandbox", Level: Warn,
+			Msg: "this process runs in Claude Code's Bash sandbox, so it is on; whether agent-bus wait gets through depends on the shim's wake directory, which this process cannot see",
+			Fix: "run agent-bus doctor in a terminal for this row"}}
+	}
 	wakeDir, _ := shim.CheckWakeDir(shim.WakeOptions{RuntimeDir: e.RuntimeDir, TempDir: e.TempDir, UID: e.UID})
 	pattern := claudecfg.ShellQuote(exe) + " wait --socket *"
 	sb := claudecfg.Sandbox(e.Claude.SettingsPaths(e.Cwd), e.GOOS, wakeDir, pattern)
