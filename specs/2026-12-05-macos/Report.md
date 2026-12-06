@@ -7,7 +7,7 @@
 
 | Item | Value |
 |------|-------|
-| Runs | checks: every run on `macos` (all green); sessions: fork runs 47611629543, 47612686322 |
+| Runs | checks: every run on `macos` (all green); sessions: fork runs 47611629543, 47612686322, 47666426620 |
 | Runner | macOS 26.7.2 (25G332), Apple M1 (Virtual), arm64; GitHub `macos-latest` |
 | `TMPDIR` | `/var/folders/q2/.../T/` (49 chars) |
 | Volume | APFS, case-insensitive |
@@ -18,7 +18,7 @@
 
 | Section | Status | Notes |
 |---------|--------|-------|
-| M1 Build and toolchain | ✅ ⚠️ | gofmt, vet (+windows), `just test -race` pass; arm64 Mach-O, `adhoc,linker-signed`; version `v0.1.0+dev.<rev7>` = `just version`; `just` cross recipes work; darwin-amd64 runs under Rosetta. M1.6: finding F1 |
+| M1 Build and toolchain | ✅ | gofmt, vet (+windows), `just test -race` pass; arm64 Mach-O, `adhoc,linker-signed`; version `v0.1.0+dev.<rev7>` = `just version`; `just` cross recipes work; darwin-amd64 runs under Rosetta. M1.6: F1, README note in 7630739 |
 | M2 Broker | ✅ | starts, key and control.sock 0600; `fingerprint` with and without sudo; 104-byte control path refused with a clear message (99 works); `kill -9` + restart replaces the stale socket, same fingerprint; `recover` prints a code |
 | M3 Enrollment | 🔶 ❌→✅ | M3.1 claim in a real TTY ✅ (files 0700/0600; the claim code is echoed, as on Linux: by design); M3.2 a pipe is refused ✅, `</dev/null` was accepted: **F2, fixed in f74abd7** and verified on the runner; M3.3 invite ✅; M3.4 register + approval (through `admin_approve`) ✅; M3.9 default broker for `status` ✅. M3.5–M3.8 pending (human-only commands, see below) |
 | M4 Shim | ✅ | 17/11 tools; wake dir `$TMPDIR/agent-bus-501` 0700, sockets 0600, index file, 84-byte path; send/read, first-contact, untrusted framing, delete on read; name rules (case, reserved, self); `TMPDIR` unset → `/tmp` (symlink to `/private/tmp`) accepted; long `TMPDIR` → no wake socket, clear text (nit F3); clean exit and SIGTERM → `peer_left` at once; `kill -9` → `peer_disconnected` after ~62 s; broker frozen 90 s → shims recover; no `--broker`: one file used, two refused with both URLs, `AGENT_BUS_URL` wins |
@@ -27,15 +27,15 @@
 | M7 Rooms | ✅ | join/post/info; `Notes.txt` and `notes.txt` (same name on the case-insensitive volume) stay apart: broker stores by id, the cache prefixes the id (`~/Library/Caches/agent-bus/rooms/<room>/1-Notes.txt`, 0700); existing `dest` refused, `dest` with a space works; broker restart keeps files and rows in step |
 | M8 Hermes | ✅ | signed V2 webhook with count and sender only; a second shim on the same fixed socket waits the 5 s handover, then runs without a wake socket with a clear message (flock works on macOS); secret file 0644 refused |
 | M9 install.sh | ✅ ⚠️ | local release through `AGENT_BUS_DOWNLOAD_BASE`: installs darwin-arm64, no quarantine xattr from `curl`, Dock/IDE note; `--version`, `--dir` with a space; `shasum` fallback (macOS 26 also has `/sbin/sha256sum`); corrupt asset refused, old binary kept; upgrade by rename while a shim runs from it; under Rosetta picks arm64 (`sysctl.proc_translated`). PATH advice named `~/.profile`: F4, fixed in 2c60b0f |
-| M10 setup/doctor | ⏳ | `claude` 2.1.337 installed on the runner; next: `doctor`, `install-skills`; `setup` is human-only |
-| M11 Plugin | ⏳ | |
-| M12 Sandbox | ⏳ | |
-| M13 Real Claude Code | ⏳ | optional |
-| M14 Docs | ⏳ | |
+| M10 setup/doctor | 🔶 | M10.1 `doctor </dev/null` before setup: read-only, every problem with a fix, no secret, exit 1 (MCP FAIL), wake row names `$TMPDIR/agent-bus-501` ✅ (it says "would be usable" without the length: fine, the length only shows when too long); M10.6 a developer symlink is left alone and reported, `doctor` calls it a developer link, the hostmaster skill is written with its marker ✅; M10.8 `doctor` follows `CLAUDE_CONFIG_DIR` exactly where `claude mcp add` writes (`$W/cc/.claude.json`) ✅; M10.10 `claude mcp list/get` shows the registration (health check skipped: "folder not trusted") ✅. M10.2–M10.5, M10.7, M10.9 pending (`setup` is human-only) |
+| M11 Plugin | ✅ ❌→✅ | M11.1 `claude plugin validate .` passes; M11.2 search order `AGENT_BUS_BIN`, `~/.local/bin`, `/opt/homebrew/bin` (sudo cp), nothing → exit 1 ✅; M11.3 no binary: install text and exit 1 for the shim, silent exit 0 for the hook ✅; M11.4 the launcher `exec`s (shim's parent is the driver) and the hook finds it through ancestry ✅; M11.5 `claude plugin marketplace add` + `install` (scope user), `doctor` sees the plugin and its launcher's binary ✅, and with a user registration too it warns about two shims ✅; the hostmaster skill row was wrong: **F5, fixed in 238a585**. The `setup` half of M11.5 is pending (human-only) |
+| M12 Sandbox | ✅ ❌→✅ | `srt` 0.0.83 (`@anthropic-ai/sandbox-runtime`, the runtime of Claude Code's sandbox). M12.1 nothing allowed: `wait` exits 1, `connect: operation not permitted` ✅ (as the README predicted); M12.2 `allowUnixSockets` with the wake dir as printed, resolved (`/private/var/...`), or a parent: all connect; the socket file alone connects too, `/tmp` does not ✅; M12.3 `allowAllUnixSockets` connects ✅; M12.4 `doctor`'s verdict matches srt in every case; it warns for a single socket file, right since the name changes per session ✅; M12.5 `doctor` inside srt: FAIL live with a misleading fix and a wake check of the sandbox's `TMPDIR=/tmp/claude`: **F6, fixed in 7f8602a**; `status` inside srt fails with `operation not permitted` (exit 1, read-only, acceptable); M12.6 `hook stop` inside srt fails open (exit 0, silent). Whether Claude Code sandboxes hooks and `excludedCommands` need a real session (M13). README updated in e59da4f |
+| M13 Real Claude Code | ⏭ | needs Claude Code credentials on a CI runner; not done |
+| M14 Docs | ✅ | README: Gatekeeper note (F1), "Bash sandbox" confirmed for macOS with the srt facts, "Doctor" inside the sandbox (F6), `~/.zprofile` (F4). Checked against M1–M12: `~/.config/agent-bus` on macOS (not `~/Library/Application Support`), the cache at `~/Library/Caches/agent-bus`, the launcher's search order, the PATH/Dock note, the tool prefixes; both `SKILL.md` files hold (the sandbox paragraph already says to run `doctor` and not to change the settings) |
 
 ## Findings
 
-### F1 (docs) A browser-downloaded binary is rejected by Gatekeeper
+### F1 (docs, fixed in 7630739) A browser-downloaded binary is rejected by Gatekeeper
 
 `spctl -a -vv -t exec` on a copy with `com.apple.quarantine` set as a browser
 sets it: `rejected`. Over SSH (no GUI session) the binary still ran, so the
@@ -65,6 +65,29 @@ on the runner the same command is now refused and creates nothing.
 
 zsh, the macOS default shell, does not read `~/.profile`; the advice now names
 `~/.zprofile` on macOS (test extended in `internal/scripttest`).
+
+### F5 (fixed in 238a585) doctor told a hostmaster with the plugin to install the hostmaster skill
+
+With the plugin installed and enabled, `doctor` said "skill agent-bus: the
+plugin carries it" but WARNed that the hostmaster skill was missing, with the
+fix `install-skills --hostmaster`, which would add a second copy: the
+plugin's root is the repository, so it carries both skills. Not
+macOS-specific. `TestClaudePluginCarriesHostmasterSkill` fails before and
+passes after.
+
+### F6 (fixed in 7f8602a) doctor inside the Bash sandbox judged what it cannot see
+
+Claude Code's sandbox runtime sets `SANDBOX_RUNTIME=1` and
+`TMPDIR=/tmp/claude` (or `CLAUDE_CODE_TMPDIR`) in every sandboxed command
+(`sandbox-utils.js`), while the shim runs outside the sandbox. Under `srt`,
+`doctor` reported FAIL live with "check the broker's address and that it is
+running" for a connect the sandbox refused, and checked the wake directory
+(and would base the `allowUnixSockets` advice) on `/tmp/claude`. With
+`SANDBOX_RUNTIME=1` the live, wake and sandbox rows are now WARNs that say to
+run `doctor` in a terminal (unless `XDG_RUNTIME_DIR` gives the wake
+directory). Three tests fail before and pass after; on the runner `doctor`
+under srt now ends with 0 failures. The wait command itself is not affected:
+`wake_command` passes the socket path.
 
 ## Pending: human-only steps
 
