@@ -64,7 +64,7 @@ release exists yet; M9 serves local assets), Intel Macs unless the
 3. Find the runner: `tailscale status | grep agent-bus-macos-<run id>`.
 4. `ssh -i <the key in authorized_keys> -p 2222 runner@<its 100.x address>`.
    The job's environment (Go, the checkout) is loaded for SSH commands.
-5. If a VPN on your machine drops tailnet traffic (Mullvad's lockdown does),
+5. If a VPN on your machine drops tailnet traffic (some do in a lockdown mode),
    run a second, userspace `tailscaled` as your user and go through it:
    `tailscaled --tun=userspace-networking --socket=<dir>/ts.sock --statedir=<dir> --port=0 &`,
    `tailscale --socket=<dir>/ts.sock up` (log in with the printed link), then
