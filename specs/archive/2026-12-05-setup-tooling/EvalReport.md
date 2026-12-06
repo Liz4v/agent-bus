@@ -54,8 +54,29 @@
 - Sensors re-run: go vet (linux, windows), gofmt, `go test -race -cover ./...` all clean; coverage unchanged.
 - Remaining: E3 and E4 accepted with stated reasons (above). E4 stays a manual check on a real Windows machine and a real tag release.
 
+## Round 3 (E4: Windows validation, on a real Windows 11 machine)
+
+`go test -race -cover ./...` on Windows (Go 1.26.6, MinGW gcc for `-race`) first failed 30 tests in four packages. Causes:
+
+| ID | Finding | Kind | Fix |
+|----|---------|------|-----|
+| W1 | `~/.claude.json` project keys are `C:/dir` (and sometimes also `c:/dir`); `Registrations` looked up `C:\dir`, so doctor and setup missed local-scope MCP registrations on Windows | **real bug** | `platform.SamePath` (Windows: either slash, any case); `claudecfg.projectEntry` prefers an exact key, then the first equivalent key in sorted order; the plugin `projectPath` match uses it too; Windows-only regression test |
+| W2 | install.ps1 tests: `Get-FileHash` not found | test harness | `go test` started from pwsh 7 hands its PSModulePath to `powershell.exe` 5.1, which then loads 7's Utility module. The test now removes PSModulePath (pwsh does the same when it starts powershell.exe). install.ps1 unchanged and still targets 5.1 |
+| W3 | Fixtures spliced Windows paths into JSON without escaping | test fixtures | JSON-quote them (`jsonString`, `jq`) |
+| W4 | Mode-bit checks (0600/0640) on Windows | test fixtures | `checkMode` skips them on Windows, as `platform.LooseMode` does |
+| W5 | The fake `claude` CLI was named `claude`; on Windows `FindClaude` accepts only `claude.exe` | test fixtures | Name it per OS |
+| W6 | Plugin and sandbox rows are Linux/macOS-only but the doctor tests used the host GOOS | test fixtures | `f.unixOnly()` sets GOOS to linux; the expected sandbox pattern is built with `ShellQuote` |
+| W7 | Sandbox socket-path matching used `filepath.Clean`, which turns `/` into `\` on a Windows host | test-only on real systems (the sandbox is skipped on Windows) | `path.Clean` (the sandbox exists only on Linux and macOS) |
+| W8 | Setup writes the exe with forward slashes on Windows (by design); tests compared against `f.exe` | test fixtures | Compare with `f.written()` |
+
+After the fixes:
+- `go test -race -cover ./...` on Windows: all 19 packages pass, including the five install.ps1 tests (`TestInstallPSSecondUpgradeWithStaleOldStillRunning` included) under real Windows PowerShell 5.1.
+- `go vet ./...` for windows, linux and darwin, plus `gofmt -l .`: all clean.
+- A real `agent-bus doctor` run on this machine read the actual `~/.claude.json` (duplicate-case project keys included) and reported correctly.
+- Still open from E4: release.yml has not been linted (no actionlint) or exercised by a real tag release.
+
 ## Verdict
 
 - [ ] **PASS**
-- [x] **PARTIAL PASS** — E1 and E2 fixed and verified; E3 and E4 accepted with reasons; archived, not pushed
+- [x] **PARTIAL PASS**: E1 and E2 fixed and verified. E3 accepted. E4 verified on Windows (W1 fixed; W2 to W8 were test-harness issues), except release.yml, which stays a manual check at the first tag release
 - [ ] **FAIL**
