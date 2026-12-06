@@ -37,7 +37,7 @@ type fx struct {
 
 func newFx(t *testing.T) *fx {
 	t.Helper()
-	base := t.TempDir()
+	base := tempDir(t)
 	f := &fx{t: t, out: &bytes.Buffer{}, vars: map[string]string{"CLAUDECODE": ""}, onPath: map[string]string{}, cmds: map[string]string{}, cmdErr: map[string]error{}}
 	f.cfgDir = filepath.Join(base, "agent-bus")
 	f.claude = filepath.Join(base, "claude")
@@ -47,15 +47,7 @@ func newFx(t *testing.T) *fx {
 	}
 	t.Setenv("CLAUDE_CONFIG_DIR", f.claude)
 	t.Setenv("CLAUDE_CODE_PLUGIN_CACHE_DIR", "")
-	// a short temp dir: the wake socket path must fit in about 100 bytes
-	tmp, err := os.MkdirTemp("", "ab")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(tmp) })
-	if err := os.Chmod(tmp, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	tmp := shortTemp(t)
 	f.exe = filepath.Join(base, "bin", "agent-bus")
 	writeFile(t, f.exe, "binary", 0o755)
 	paths, err := claudecfg.NewPaths()
@@ -143,7 +135,7 @@ func TestBinaryOnPathIsOK(t *testing.T) {
 
 func TestBinaryOnPathBySymlinkIsTheSameFile(t *testing.T) {
 	f := newFx(t)
-	link := filepath.Join(t.TempDir(), "agent-bus")
+	link := filepath.Join(tempDir(t), "agent-bus")
 	if err := os.Symlink(f.exe, link); err != nil {
 		t.Skip("symlinks unavailable:", err)
 	}
@@ -163,7 +155,7 @@ func TestBinaryNotOnPathWarns(t *testing.T) {
 
 func TestBinaryDifferentOneFirstOnPathWarnsWithBothVersions(t *testing.T) {
 	f := newFx(t)
-	other := filepath.Join(t.TempDir(), "agent-bus")
+	other := filepath.Join(tempDir(t), "agent-bus")
 	writeFile(t, other, "other", 0o755)
 	f.onPath["agent-bus"] = other
 	f.cmds[other] = "agent-bus v0.0.9\n"
@@ -345,4 +337,38 @@ func TestNoDirectEnvironmentAccess(t *testing.T) {
 			}
 		}
 	}
+}
+
+// tempDir is tempDir(t) with symlinks and Windows 8.3 short names resolved,
+// the way the code under test reports paths (macOS /var is /private/var,
+// Windows runners have RUNNER~1 for runneradmin).
+func tempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// shortTemp is a short, resolved directory (mode 0700): a wake socket path must
+// fit in about 100 bytes, and macOS's default temp directory alone takes 50.
+func shortTemp(t *testing.T) string {
+	t.Helper()
+	parent := ""
+	if _, err := os.Stat("/tmp"); err == nil {
+		parent = "/tmp"
+	}
+	d, err := os.MkdirTemp(parent, "ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	if err := os.Chmod(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := filepath.EvalSymlinks(d); err == nil {
+		d = r
+	}
+	return d
 }

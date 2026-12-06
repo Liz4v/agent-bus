@@ -208,7 +208,10 @@ func checkMode(t *testing.T, p string, want os.FileMode, what string) {
 }
 
 func TestWriteSettingsFollowsSymlink(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // the backup path is reported resolved
+	if err != nil {
+		t.Fatal(err)
+	}
 	real := filepath.Join(dir, "dotfiles", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
 		t.Fatal(err)

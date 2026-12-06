@@ -253,7 +253,7 @@ func TestLiveAPIErrorOtherThan401(t *testing.T) {
 
 func TestWakeRows(t *testing.T) {
 	f := newFx(t)
-	base := t.TempDir()
+	base := shortTemp(t)
 	f.env.TempDir = base
 	_, out := f.run("", "")
 	if l := line(t, out, "OK  ", "wake"); !strings.Contains(l, "would be usable") {
@@ -293,7 +293,7 @@ func TestWakeUntrustedDirFails(t *testing.T) {
 		t.Skip("owner and mode checks don't apply")
 	}
 	f := newFx(t)
-	base := t.TempDir()
+	base := shortTemp(t)
 	f.env.TempDir = base
 	dir := filepath.Join(base, "agent-bus-"+itoa(f.env.UID))
 	if err := os.Mkdir(dir, 0o755); err != nil {

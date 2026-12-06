@@ -67,7 +67,7 @@ func (f *fx) configureClaude(url string) {
 // exists on disk, and what `sh <launcher> --which` answers.
 func (f *fx) installPlugin(which string, whichErr error) string {
 	f.t.Helper()
-	install := filepath.Join(f.t.TempDir(), "agent-bus", "0.1.0")
+	install := filepath.Join(tempDir(f.t), "agent-bus", "0.1.0")
 	launcher := filepath.Join(install, "plugin", "agent-bus-launch")
 	writeFile(f.t, launcher, "#!/bin/sh", 0o755)
 	writeFile(f.t, filepath.Join(f.env.Claude.PluginsRoot(), "installed_plugins.json"),
@@ -192,7 +192,7 @@ func TestClaudeMCPEntries(t *testing.T) {
 	t.Run("missing command", func(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
-		f.registerMCP(filepath.Join(t.TempDir(), "gone", "agent-bus"), "--broker", url)
+		f.registerMCP(filepath.Join(tempDir(t), "gone", "agent-bus"), "--broker", url)
 		_, out := f.run("", "")
 		if l := line(t, out, "FAIL", "mcp user"); !strings.Contains(l, "does not exist") {
 			t.Error(l)
@@ -201,7 +201,7 @@ func TestClaudeMCPEntries(t *testing.T) {
 	t.Run("different version", func(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
-		other := filepath.Join(t.TempDir(), "agent-bus")
+		other := filepath.Join(tempDir(t), "agent-bus")
 		writeFile(t, other, "x", 0o755)
 		f.cmds[other] = "agent-bus v0.0.5\n"
 		f.registerMCP(other, "--broker", url)
@@ -255,7 +255,7 @@ func TestClaudeStopHook(t *testing.T) {
 	t.Run("stale binary path", func(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
-		f.setHook(filepath.Join(t.TempDir(), "gone", "agent-bus"))
+		f.setHook(filepath.Join(tempDir(t), "gone", "agent-bus"))
 		code, out := f.run("", "")
 		if l := line(t, out, "FAIL", "stop hook"); !strings.Contains(l, "does not exist") || code != 1 {
 			t.Error(l)
@@ -299,7 +299,7 @@ func TestClaudeExecHookNeedsClaudeCode2_1_139(t *testing.T) {
 			if f.env.GOOS == "windows" {
 				name = "claude.exe" // the only form FindClaude accepts there
 			}
-			claude := filepath.Join(t.TempDir(), name)
+			claude := filepath.Join(tempDir(t), name)
 			writeFile(t, claude, "x", 0o755)
 			f.onPath[name] = claude
 			f.cmds[claude] = version + " (Claude Code)\n"
@@ -338,7 +338,7 @@ func TestClaudeSkills(t *testing.T) {
 	t.Run("developer link", func(t *testing.T) {
 		f := newFx(t)
 		f.broker(url, true, true)
-		target := filepath.Join(t.TempDir(), "skills", "agent-bus")
+		target := filepath.Join(tempDir(t), "skills", "agent-bus")
 		writeFile(t, filepath.Join(target, "SKILL.md"), "dev", 0o644)
 		if err := os.MkdirAll(f.env.Claude.Skills(), 0o755); err != nil {
 			t.Fatal(err)

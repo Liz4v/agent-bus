@@ -41,7 +41,7 @@ type setupFx struct {
 
 func newSetupFx(t *testing.T, input string) *setupFx {
 	t.Helper()
-	base := t.TempDir()
+	base := tempDir(t)
 	f := &setupFx{t: t, out: &bytes.Buffer{}, errOut: &bytes.Buffer{}, version: "2.1.200"}
 	f.cfgDir = filepath.Join(base, "agent-bus")
 	f.claude = filepath.Join(base, "claude")
@@ -515,7 +515,7 @@ func TestSetupReportsOtherScopesAndLeavesSkillLinksAlone(t *testing.T) {
 	f := newSetupFx(t, "yes\n")
 	f.broker(setupURL, true, true, false)
 	mustWrite(t, filepath.Join(f.cwd, ".mcp.json"), `{"mcpServers":{"agent-bus":{"command":"agent-bus","args":["shim"]}}}`, 0o600)
-	checkout := filepath.Join(t.TempDir(), "agent-bus")
+	checkout := filepath.Join(tempDir(t), "agent-bus")
 	mustWrite(t, filepath.Join(checkout, "SKILL.md"), "dev", 0o644)
 	if err := os.MkdirAll(f.env.Claude.Skills(), 0o755); err != nil {
 		t.Fatal(err)
@@ -544,9 +544,9 @@ func TestSetupReportsOtherScopesAndLeavesSkillLinksAlone(t *testing.T) {
 func TestSetupWritesThePATHEntryForTheBinary(t *testing.T) {
 	f := newSetupFx(t, "yes\n")
 	f.broker(setupURL, true, true, false)
-	real := filepath.Join(t.TempDir(), "store", "agent-bus-1.0", "agent-bus")
+	real := filepath.Join(tempDir(t), "store", "agent-bus-1.0", "agent-bus")
 	mustWrite(t, real, "binary", 0o755)
-	link := filepath.Join(t.TempDir(), "profile", "agent-bus")
+	link := filepath.Join(tempDir(t), "profile", "agent-bus")
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -564,8 +564,12 @@ func TestSetupWritesThePATHEntryForTheBinary(t *testing.T) {
 	if err := f.setup(); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.registered().Command; got != link {
-		t.Errorf("command = %q, want the PATH entry %q", got, link)
+	want := link
+	if f.env.GOOS == "windows" {
+		want = filepath.ToSlash(link) // setup writes forward slashes there
+	}
+	if got := f.registered().Command; got != want {
+		t.Errorf("command = %q, want the PATH entry %q", got, want)
 	}
 }
 
@@ -687,4 +691,15 @@ func TestSetupRemoveWithoutTheCLIIsPartial(t *testing.T) {
 	if claudecfg.InspectSkill(f.env.Claude.Skills(), "agent-bus").Status != claudecfg.SkillMissing {
 		t.Error("the skills step should still run")
 	}
+}
+
+// tempDir is tempDir(t) with symlinks and Windows 8.3 short names resolved,
+// the way the code under test reports paths.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
