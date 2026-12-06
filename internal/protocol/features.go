@@ -11,6 +11,9 @@ import (
 const (
 	// FeatureRooms is the meeting-room feature.
 	FeatureRooms = "rooms"
+	// FeatureInvites covers credential-authenticated admin calls, invites and
+	// the registration rules that go with them.
+	FeatureInvites = "invites"
 
 	MaxVersionLen = 64
 	MaxFeatures   = 32
@@ -18,7 +21,7 @@ const (
 
 // Features is what this build supports. One binary is both broker and shim,
 // so it is the same list on both sides.
-var Features = []string{FeatureRooms}
+var Features = []string{FeatureRooms, FeatureInvites}
 
 // BrokerRequires lists what the broker requires of a client, ClientRequires
 // what a client requires of the broker. Both are empty today.

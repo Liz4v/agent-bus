@@ -78,3 +78,12 @@ func TestMissing(t *testing.T) {
 		t.Error("nothing required must give nil")
 	}
 }
+
+func TestFeaturesListsRoomsAndInvites(t *testing.T) {
+	if !reflect.DeepEqual(Features, []string{FeatureRooms, FeatureInvites}) {
+		t.Fatalf("Features = %v", Features)
+	}
+	if !ValidFeatures(Features) {
+		t.Fatal("Features not valid")
+	}
+}

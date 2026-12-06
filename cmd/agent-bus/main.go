@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -49,10 +50,14 @@ commands:
   broker recover      print a fresh claim or recovery code (run on the broker host, as root)
   broker fingerprint  print the broker's key fingerprint (run on the broker host, as root)
               (both take --control <control.sock>)
-  pin         trust a broker's key:         --broker https://host:7700   (human only, needs a terminal)
+  pin         trust a broker's key:         --broker https://host:7700 [--fingerprint SHA256:...]   (human only, needs a terminal)
   unpin       forget a broker's pinned key: --broker https://host:7700   (human only, needs a terminal)
   register    ask for an account:           --broker https://host:7700 --name NAME   (human only)
+              [--fingerprint SHA256:...] [--invite CODE]   (both come from the hostmaster's invite command)
   claim       become the hostmaster:        --broker https://host:7700 --name NAME   (human only)
+  admin       hostmaster tasks:             admin list|approve NAME|reject NAME|remove NAME|max N|invite NAME
+              --broker https://host:7700   (human only, needs a terminal; reject and remove ask for yes)
+  invite      print a register command with your pin: --broker https://host:7700 [--name NAME]   (human only; no network)
   status      show your account's state:    [--broker https://host:7700]  (works without a terminal)
   shim        run the MCP shim (stdio):     --broker https://host:7700  (or AGENT_BUS_URL)
   wait        block until messages wait:    --socket <path from the wake_command tool>
@@ -84,6 +89,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runBroker(ctx, args[1:], stderr)
 	case "pin", "unpin", "register", "claim", "status":
 		return runEnroll(ctx, args[0], args[1:], stdin, stdout, stderr)
+	case "admin":
+		return runAdmin(ctx, args[1:], stdin, stdout, stderr)
+	case "invite":
+		return runInvite(args[1:], stdin, stdout, stderr)
 	case "shim":
 		return runShim(ctx, args[1:], stderr)
 	case "wait":
@@ -149,9 +158,15 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
-	var name *string
+	var name, fingerprint, invite *string
 	if cmd == "register" || cmd == "claim" {
 		name = fs.String("name", "", "the account name: letters, digits, '.', '_' and '-', at most 64 characters")
+	}
+	if cmd == "register" || cmd == "pin" {
+		fingerprint = fs.String("fingerprint", "", "the broker's key fingerprint from the hostmaster's invite command; pin only on an exact match")
+	}
+	if cmd == "register" {
+		invite = fs.String("invite", "", "the invite code from the hostmaster's invite command")
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -173,11 +188,11 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
 	switch cmd {
 	case "pin":
-		err = env.Pin(ctx, *brokerURL)
+		err = env.Pin(ctx, *brokerURL, *fingerprint)
 	case "unpin":
 		err = env.Unpin(ctx, *brokerURL)
 	case "register":
-		err = env.Register(ctx, *brokerURL, *name)
+		err = env.Register(ctx, *brokerURL, *name, *fingerprint, *invite)
 	case "claim":
 		err = env.Claim(ctx, *brokerURL, *name)
 	case "status":
@@ -185,6 +200,148 @@ func runEnroll(ctx context.Context, cmd string, args []string, stdin io.Reader, 
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-bus %s: %v\n", cmd, err)
+		return 1
+	}
+	return 0
+}
+
+const adminUsage = `usage: agent-bus admin <action> [--broker URL]
+
+actions:
+  list                 show accounts, invites and limits
+  approve NAME         approve one pending account
+  reject NAME          reject a pending request, or cancel an invite (asks for yes)
+  remove NAME          remove an active account (asks for yes)
+  max N                set the limit on active accounts
+  invite NAME          create an invite and print the register command for NAME
+
+NAME is taken as written even when it starts with '-' (admin reject -x);
+after --broker, write -- before such a NAME (admin reject --broker URL -- -x).
+`
+
+// isBrokerFlag reports whether arg is the admin commands' one flag, in any
+// of the forms Go's flag package accepts.
+func isBrokerFlag(arg string) bool {
+	for _, f := range []string{"-broker", "--broker"} {
+		if arg == f || strings.HasPrefix(arg, f+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+// runAdmin is `agent-bus admin <action>`: the hostmaster's terminal commands.
+// Flags may come before or after the positional NAME or N.
+func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, adminUsage)
+		return 2
+	}
+	action, rest := args[0], args[1:]
+	needsArg := false
+	switch action {
+	case "list":
+	case "approve", "reject", "remove", "max", "invite":
+		needsArg = true
+	default:
+		fmt.Fprintf(stderr, "agent-bus admin: unknown action %q\n\n%s", action, adminUsage)
+		return 2
+	}
+	fs := flag.NewFlagSet("admin "+action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
+	// A name may start with '-' (NamePattern allows it), so when the first
+	// argument is not --broker it is the positional, taken before any flag
+	// parsing: `admin reject -h` must reject the account "-h". Otherwise Go's
+	// flag package stops at the first non-flag argument, so parse, take the
+	// one positional, and parse what follows it with the same FlagSet.
+	positional, takenFirst := "", false
+	if needsArg && len(rest) > 0 && !isBrokerFlag(rest[0]) && rest[0] != "--" {
+		positional, rest, takenFirst = rest[0], rest[1:], true
+	}
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	if !takenFirst && fs.NArg() > 0 {
+		positional = fs.Arg(0)
+		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			return 2
+		}
+	}
+	if fs.NArg() > 0 || (needsArg && positional == "") || (!needsArg && positional != "") {
+		what := "no extra arguments"
+		if needsArg {
+			what = "exactly one NAME"
+			if action == "max" {
+				what = "exactly one number N"
+			}
+		}
+		fmt.Fprintf(stderr, "agent-bus admin %s: expected %s\n\n%s", action, what, adminUsage)
+		return 2
+	}
+	n := 0
+	if action == "max" {
+		v, err := strconv.Atoi(positional)
+		if err != nil {
+			fmt.Fprintf(stderr, "agent-bus admin max: %q is not a whole number\n\n%s", positional, adminUsage)
+			return 2
+		}
+		n = v
+	}
+	if strings.TrimSpace(*brokerURL) == "" {
+		fmt.Fprintf(stderr, "agent-bus admin %s: no broker URL; pass --broker https://<host>:7700 or set AGENT_BUS_URL\n", action)
+		return 2
+	}
+	dir, err := brokerfile.Dir()
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus admin %s: %v\n", action, err)
+		return 1
+	}
+	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir,
+		IsTTY: func() bool { return enroll.IsTTYReader(stdin) }, Version: buildVersion()}
+	switch action {
+	case "list":
+		err = env.AdminList(ctx, *brokerURL)
+	case "approve":
+		err = env.AdminApprove(ctx, *brokerURL, positional)
+	case "reject":
+		err = env.AdminReject(ctx, *brokerURL, positional)
+	case "remove":
+		err = env.AdminRemove(ctx, *brokerURL, positional)
+	case "max":
+		err = env.AdminMax(ctx, *brokerURL, n)
+	case "invite":
+		err = env.AdminInvite(ctx, *brokerURL, positional)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus admin %s: %v\n", action, err)
+		return 1
+	}
+	return 0
+}
+
+// runInvite is `agent-bus invite`: print a register command that carries this
+// host's pin for the broker. It makes no network call.
+func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("invite", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	brokerURL := fs.String("broker", os.Getenv("AGENT_BUS_URL"), "broker URL, for example https://broker-host:7700 (or set AGENT_BUS_URL)")
+	name := fs.String("name", "", "the new user's account name (optional)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*brokerURL) == "" {
+		fmt.Fprint(stderr, "agent-bus invite: no broker URL; pass --broker https://<host>:7700 or set AGENT_BUS_URL\n")
+		return 2
+	}
+	dir, err := brokerfile.Dir()
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-bus invite: %v\n", err)
+		return 1
+	}
+	env := &enroll.Env{Stdin: stdin, Stdout: stdout, Stderr: stderr, ConfigDir: dir, Version: buildVersion()}
+	if err := env.Invite(*brokerURL, *name); err != nil {
+		fmt.Fprintf(stderr, "agent-bus invite: %v\n", err)
 		return 1
 	}
 	return 0

@@ -131,3 +131,29 @@ func TestCertLifetimeAndTLSConfig(t *testing.T) {
 		t.Fatalf("MinVersion = %x, want TLS 1.3", cfg.MinVersion)
 	}
 }
+
+func TestValidFingerprint(t *testing.T) {
+	good := FingerprintSPKI([]byte("some spki"))
+	if !ValidFingerprint(good) {
+		t.Fatalf("rejected a real fingerprint %q", good)
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	last := strings.IndexByte(alphabet, good[len(good)-1])
+	cases := map[string]string{
+		"no prefix":       strings.TrimPrefix(good, FingerprintPrefix),
+		"padding":         good + "=",
+		"too short":       good[:len(good)-4],
+		"too long":        good + "AAAA",
+		"non-base64":      good[:10] + "!" + good[11:],
+		"lowercase":       "sha256:" + strings.TrimPrefix(good, FingerprintPrefix),
+		"non-canonical":   good[:len(good)-1] + string(alphabet[last+1]),
+		"empty":           "",
+		"prefix only":     FingerprintPrefix,
+		"url-safe base64": good[:10] + "-" + good[11:],
+	}
+	for name, s := range cases {
+		if ValidFingerprint(s) {
+			t.Errorf("%s: accepted %q", name, s)
+		}
+	}
+}

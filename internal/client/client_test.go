@@ -65,7 +65,7 @@ func (tb *testBroker) hostmaster(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := tb.store.Register(bg, name, code)
+	res, err := tb.store.Register(bg, name, code, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func (tb *testBroker) hostmaster(t *testing.T, name string) string {
 // user registers and approves an account, returning its credential.
 func (tb *testBroker) user(t *testing.T, name string) string {
 	t.Helper()
-	res, err := tb.store.Register(bg, name, "")
+	res, err := tb.store.Register(bg, name, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +268,84 @@ func TestEmptySuccessIsAnError(t *testing.T) {
 	}
 	if _, err := c.Sync(bg, "tok", protocol.SyncRequest{}); err == nil {
 		t.Fatal("sync on an empty 200 succeeded")
+	}
+}
+
+func TestRegisterSendsInviteOnlyWhenNonEmpty(t *testing.T) {
+	var bodies []string
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"credential":"c","name":"x","status":"pending","hostmaster":false}`))
+	}))
+	c, err := New(Config{BaseURL: ts.URL, Pin: pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.CloseIdleConnections)
+	if _, err := c.Register(bg, "x", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Register(bg, "x", "", "the-code"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(bodies[0], "invite") || !strings.Contains(bodies[1], `"invite":"the-code"`) {
+		t.Fatalf("bodies: %q", bodies)
+	}
+}
+
+func TestInviteAndRejectAgainstARealBroker(t *testing.T) {
+	tb := startBroker(t)
+	cred := tb.hostmaster(t, "boss")
+	boss := tb.client(t, cred)
+	inv, err := boss.CreateInvite(bg, cred, "guest")
+	if err != nil || inv.Name != "guest" || inv.Code == "" || inv.ExpiresAt == 0 {
+		t.Fatalf("invite: %+v %v", inv, err)
+	}
+	l, err := boss.ListAccounts(bg, cred)
+	if err != nil || len(l.Invites) != 1 || l.Invites[0].Name != "guest" || l.InviteLimit != protocol.InviteLimit {
+		t.Fatalf("list: %+v %v", l, err)
+	}
+	// A credential bearer works for the admin calls.
+	if _, err := tb.store.Register(bg, "waiting", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := boss.Reject(bg, cred, "waiting")
+	if err != nil || rr.Name != "waiting" || rr.Status != protocol.AccountRejected {
+		t.Fatalf("reject: %+v %v", rr, err)
+	}
+	rr, err = boss.Reject(bg, cred, "guest")
+	if err != nil || rr.Name != "guest" || rr.Status != protocol.InviteCancelled {
+		t.Fatalf("cancel: %+v %v", rr, err)
+	}
+	for i := 0; i < protocol.InviteLimit; i++ {
+		if _, err := boss.CreateInvite(bg, cred, "g"+strings.Repeat("x", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = boss.CreateInvite(bg, cred, "over")
+	wantAPI(t, err, 409, protocol.CodeInviteLimit)
+}
+
+func TestRejectAgainstAnOldBrokerAnswering204(t *testing.T) {
+	status := http.StatusNoContent
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+	}))
+	c, err := New(Config{BaseURL: ts.URL, Pin: pin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.CloseIdleConnections)
+	rr, err := c.Reject(bg, "tok", "bob")
+	if err != nil || rr.Name != "bob" || rr.Status != protocol.AccountRejected {
+		t.Fatalf("204: %+v %v", rr, err)
+	}
+	// Any other 2xx with an empty body is still an error.
+	status = http.StatusOK
+	if _, err := c.Reject(bg, "tok", "bob"); err == nil {
+		t.Fatal("an empty 200 was accepted")
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -124,6 +125,18 @@ func SelfSignedCert(key *ecdsa.PrivateKey, now time.Time) (tls.Certificate, erro
 func FingerprintSPKI(spki []byte) string {
 	h := sha256.Sum256(spki)
 	return FingerprintPrefix + base64.RawStdEncoding.EncodeToString(h[:])
+}
+
+// ValidFingerprint reports whether s is a well-formed fingerprint: the prefix
+// plus unpadded standard base64 of exactly 32 bytes. The decoding is strict,
+// so a non-canonical last character is malformed rather than a mismatch.
+func ValidFingerprint(s string) bool {
+	rest, ok := strings.CutPrefix(s, FingerprintPrefix)
+	if !ok {
+		return false
+	}
+	b, err := base64.RawStdEncoding.Strict().DecodeString(rest)
+	return err == nil && len(b) == sha256.Size
 }
 
 // Fingerprint returns the fingerprint of a certificate's public key.

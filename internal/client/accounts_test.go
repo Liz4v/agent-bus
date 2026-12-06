@@ -19,15 +19,15 @@ func TestRegisterAndAccountStatus(t *testing.T) {
 	tb := startBroker(t)
 	anon := tb.client(t, "")
 	// Unclaimed: registration is refused.
-	_, err := anon.Register(bg, "alice", "")
+	_, err := anon.Register(bg, "alice", "", "")
 	wantAPI(t, err, 403, protocol.CodeRegistrationRefused)
 
 	code, _, _ := tb.store.IssueClaim(bg)
-	boss, err := anon.Register(bg, "boss", code)
+	boss, err := anon.Register(bg, "boss", code, "")
 	if err != nil || !boss.Hostmaster || boss.Status != protocol.AccountActive || boss.Credential == "" {
 		t.Fatalf("claim: %+v %v", boss, err)
 	}
-	alice, err := anon.Register(bg, "alice", "")
+	alice, err := anon.Register(bg, "alice", "", "")
 	if err != nil || alice.Status != protocol.AccountPending || alice.Hostmaster {
 		t.Fatalf("register: %+v %v", alice, err)
 	}
@@ -61,8 +61,8 @@ func TestAdminMethods(t *testing.T) {
 		t.Fatal(account, err)
 	}
 	anon := tb.client(t, "")
-	a, _ := anon.Register(bg, "alice", "")
-	b, _ := anon.Register(bg, "bob", "")
+	a, _ := anon.Register(bg, "alice", "", "")
+	b, _ := anon.Register(bg, "bob", "", "")
 
 	l, err := boss.ListAccounts(bg, tok)
 	if err != nil || l.Pending != 2 || l.Active != 1 || len(l.Accounts) != 3 || l.MaxAccounts != protocol.DefaultMaxAccounts {
@@ -76,7 +76,7 @@ func TestAdminMethods(t *testing.T) {
 	wantAPI(t, err, 409, protocol.CodeWrongState)
 	_, err = boss.Approve(bg, tok, "ghost")
 	wantAPI(t, err, 404, protocol.CodeNoSuchAccount)
-	if err := boss.Reject(bg, tok, "bob"); err != nil {
+	if _, err := boss.Reject(bg, tok, "bob"); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := tb.client(t, b.Credential).AccountStatus(bg)
@@ -107,7 +107,8 @@ func TestAdminMethods(t *testing.T) {
 	wantAPI(t, err, 403, protocol.CodeForbidden)
 	_, err = u.Approve(bg, utok, "x")
 	wantAPI(t, err, 403, protocol.CodeForbidden)
-	wantAPI(t, u.Reject(bg, utok, "x"), 403, protocol.CodeForbidden)
+	_, err = u.Reject(bg, utok, "x")
+	wantAPI(t, err, 403, protocol.CodeForbidden)
 	wantAPI(t, u.Remove(bg, utok, "x"), 403, protocol.CodeForbidden)
 	_, err = u.SetMaxAccounts(bg, utok, 2)
 	wantAPI(t, err, 403, protocol.CodeForbidden)

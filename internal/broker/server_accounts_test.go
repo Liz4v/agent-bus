@@ -2,11 +2,13 @@ package broker
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/Liz4v/agent-bus/internal/protocol"
+	"github.com/Liz4v/agent-bus/internal/secret"
 )
 
 // hostmasterEnv is an HTTP env with a claimed broker and a hostmaster session.
@@ -53,8 +55,11 @@ func TestAdminRoutesForbiddenForNonHostmasterBeforeBodyValidation(t *testing.T) 
 		if code, _ := e.do("", rt[0], rt[1], nil); code != 401 {
 			t.Errorf("%s %s without a token: %d", rt[0], rt[1], code)
 		}
-		if code, _ := e.do(e.hostCred, rt[0], rt[1], nil); code != 401 {
-			t.Errorf("%s %s with a credential: %d", rt[0], rt[1], code)
+		// The hostmaster credential is accepted on every admin route except
+		// subscribe, which needs a session (adminAuthAny, tested separately).
+		code, _ := e.do(e.hostCred, rt[0], rt[1], nil)
+		if (rt[1] == "/v1/admin/subscribe") != (code == 401) {
+			t.Errorf("%s %s with the hostmaster credential: %d", rt[0], rt[1], code)
 		}
 	}
 }
@@ -98,7 +103,7 @@ func TestHostmasterFlowsOverHTTP(t *testing.T) {
 	}
 	// reject
 	_, bob, _ := reg("bob")
-	if code, b = e.do(e.hostTok, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "bob"}); code != 204 {
+	if code, b = e.do(e.hostTok, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "bob"}); code != 200 || !strings.Contains(string(b), `"status":"rejected"`) {
 		t.Fatalf("reject: %d %s", code, b)
 	}
 	code, b = e.do(bob.Credential, "GET", "/v1/account", nil)
@@ -243,5 +248,157 @@ func TestAdminMutationsLogOneInfoLineWithoutSecrets(t *testing.T) {
 		if strings.Contains(e.logs.String(), sec) {
 			t.Fatalf("log holds a secret")
 		}
+	}
+}
+
+func sessionRows(e *hostmasterEnv) int {
+	var n int
+	e.s.db.QueryRow("SELECT COUNT(*) FROM sessions").Scan(&n)
+	return n
+}
+
+func TestAdminAuthAnyAcceptsTheHostmasterCredentialOnEveryRoute(t *testing.T) {
+	e := newHostmasterEnv(t)
+	sessions, tracked := sessionRows(e), e.tr.size()
+	cred := e.hostCred
+	for _, name := range []string{"a1", "a2"} {
+		e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: name})
+	}
+	if code, b := e.do(cred, "GET", "/v1/admin/accounts", nil); code != 200 || !strings.Contains(string(b), `"invites":[]`) {
+		t.Fatalf("list: %d %s", code, b)
+	}
+	if code, b := e.do(cred, "POST", "/v1/admin/approve", protocol.AdminNameRequest{Name: "a1"}); code != 200 {
+		t.Fatalf("approve: %d %s", code, b)
+	}
+	if code, b := e.do(cred, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "a2"}); code != 200 || !strings.Contains(string(b), `"status":"rejected"`) {
+		t.Fatalf("reject: %d %s", code, b)
+	}
+	if code, b := e.do(cred, "POST", "/v1/admin/max-accounts", protocol.MaxAccountsRequest{Max: 9}); code != 200 {
+		t.Fatalf("max: %d %s", code, b)
+	}
+	code, b := e.do(cred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "guest"})
+	var ir protocol.InviteResponse
+	json.Unmarshal(b, &ir)
+	if code != 200 || ir.Code == "" || ir.Name != "guest" {
+		t.Fatalf("invite: %d %s", code, b)
+	}
+	if code, b := e.do(cred, "POST", "/v1/admin/remove", protocol.AdminNameRequest{Name: "a1"}); code != 204 {
+		t.Fatalf("remove: %d %s", code, b)
+	}
+	// A session token keeps working, on the same routes.
+	if code, b := e.do(e.hostTok, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "guest"}); code != 200 {
+		t.Fatalf("invite by session: %d %s", code, b)
+	}
+	if code, b := e.do(cred, "POST", "/v1/admin/subscribe", protocol.SubscribeRequest{Subscribed: true}); code != 401 {
+		t.Fatalf("subscribe by credential: %d %s", code, b)
+	}
+	if got := sessionRows(e); got != sessions {
+		t.Fatalf("session rows %d -> %d", sessions, got)
+	}
+	if got := e.tr.size(); got != tracked {
+		t.Fatalf("tracker entries %d -> %d", tracked, got)
+	}
+}
+
+func TestAdminAuthAnyRefusals(t *testing.T) {
+	e := newHostmasterEnv(t)
+	user := e.credential()
+	_, b := e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "waiting"})
+	var pend protocol.RegisterResponse
+	json.Unmarshal(b, &pend)
+	_, rb := e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "rejected"})
+	var rej protocol.RegisterResponse
+	json.Unmarshal(rb, &rej)
+	e.do(e.hostTok, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "rejected"})
+	// A replaced hostmaster session token.
+	var id int64
+	e.s.db.QueryRow("SELECT id FROM accounts WHERE name = 'boss'").Scan(&id)
+	if _, err := e.s.db.Exec("INSERT INTO replaced(token_hash, account_id, at) VALUES(?,?,?)", secret.Hash("old-token"), id, e.s.now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, bearer string
+		status       int
+		code         string
+	}{
+		{"non-hostmaster credential", user, 403, protocol.CodeForbidden},
+		{"pending credential", pend.Credential, 403, protocol.CodeAccountPending},
+		{"rejected credential", rej.Credential, 403, protocol.CodeAccountRejected},
+		{"unknown bearer", "nonsense", 401, protocol.CodeUnauthorized},
+		{"no bearer", "", 401, protocol.CodeUnauthorized},
+		{"replaced session", "old-token", 401, protocol.CodeSessionReplaced},
+	} {
+		code, b := e.do(c.bearer, "POST", "/v1/admin/invite", "{")
+		if code != c.status || errCode(b) != c.code {
+			t.Errorf("%s: %d %s", c.name, code, b)
+		}
+		if code, b := e.do(c.bearer, "GET", "/v1/admin/accounts", nil); code != c.status || errCode(b) != c.code {
+			t.Errorf("%s (list): %d %s", c.name, code, b)
+		}
+	}
+}
+
+func TestAdminInviteOverHTTPAndAuditLog(t *testing.T) {
+	e := newHostmasterEnv(t)
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "bad name"}); code != 400 || errCode(b) != protocol.CodeBadRequest {
+		t.Fatalf("bad name: %d %s", code, b)
+	}
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/invite", "{"); code != 400 {
+		t.Fatalf("malformed: %d %s", code, b)
+	}
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "boss"}); code != 409 || errCode(b) != protocol.CodeWrongState {
+		t.Fatalf("existing account: %d %s", code, b)
+	}
+	_, b1 := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "guest"})
+	_, b2 := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "guest"})
+	var i1, i2 protocol.InviteResponse
+	json.Unmarshal(b1, &i1)
+	json.Unmarshal(b2, &i2)
+	for i := 0; i < protocol.InviteLimit-1; i++ {
+		if code, b := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: fmt.Sprintf("g%d", i)}); code != 200 {
+			t.Fatalf("invite %d: %d %s", i, code, b)
+		}
+	}
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "over"}); code != 409 || errCode(b) != protocol.CodeInviteLimit {
+		t.Fatalf("limit: %d %s", code, b)
+	}
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "guest"}); code != 200 || !strings.Contains(string(b), `"status":"invite_cancelled"`) {
+		t.Fatalf("cancel: %d %s", code, b)
+	}
+	if code, b := e.do(e.hostCred, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "guest"}); code != 404 || errCode(b) != protocol.CodeNoSuchAccount {
+		t.Fatalf("reject nothing: %d %s", code, b)
+	}
+	logs := e.logs.String()
+	for _, want := range []string{
+		"action=invite target=guest actor=boss", "action=invite_replace target=guest actor=boss", "action=invite_cancel target=guest actor=boss",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("audit line %q missing in:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, i1.Code) || strings.Contains(logs, i2.Code) {
+		t.Fatal("an invite code reached the log")
+	}
+	// reject of a pending account is still audited as reject.
+	e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "waiting"})
+	e.do(e.hostCred, "POST", "/v1/admin/reject", protocol.AdminNameRequest{Name: "waiting"})
+	if !strings.Contains(e.logs.String(), "action=reject target=waiting actor=boss") {
+		t.Fatal("reject not audited")
+	}
+}
+
+func TestRegisterOverHTTPWithInvite(t *testing.T) {
+	e := newHostmasterEnv(t)
+	_, b := e.do(e.hostCred, "POST", "/v1/admin/invite", protocol.InviteRequest{Name: "guest"})
+	var ir protocol.InviteResponse
+	json.Unmarshal(b, &ir)
+	if code, b := e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "guest"}); code != 403 || errCode(b) != protocol.CodeRegistrationRefused {
+		t.Fatalf("reserved: %d %s", code, b)
+	}
+	code, b := e.do("", "POST", "/v1/register", protocol.RegisterRequest{Name: "guest", Invite: ir.Code})
+	var rr protocol.RegisterResponse
+	json.Unmarshal(b, &rr)
+	if code != 201 || rr.Status != protocol.AccountActive || rr.Hostmaster {
+		t.Fatalf("register: %d %s", code, b)
 	}
 }

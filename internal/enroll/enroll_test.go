@@ -17,6 +17,7 @@ import (
 	"github.com/Liz4v/agent-bus/internal/broker"
 	"github.com/Liz4v/agent-bus/internal/brokerfile"
 	"github.com/Liz4v/agent-bus/internal/client"
+	"github.com/Liz4v/agent-bus/internal/identity"
 	"github.com/Liz4v/agent-bus/internal/testutil"
 )
 
@@ -92,9 +93,9 @@ func TestNonTTYRefusals(t *testing.T) {
 	f := newFixture(t)
 	e := f.env(false, "yes\nyes\n")
 	for name, err := range map[string]error{
-		"pin":      e.Pin(bg, f.url),
+		"pin":      e.Pin(bg, f.url, ""),
 		"unpin":    e.Unpin(bg, f.url),
-		"register": e.Register(bg, f.url, "alice"),
+		"register": e.Register(bg, f.url, "alice", "", ""),
 		"claim":    e.Claim(bg, f.url, "alice"),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "human-only") {
@@ -111,13 +112,13 @@ func TestNonTTYRefusals(t *testing.T) {
 
 func TestPinAcceptAndDecline(t *testing.T) {
 	f := newFixture(t)
-	if err := f.env(true, "no\n").Pin(bg, f.url); !errors.Is(err, ErrDeclined) {
+	if err := f.env(true, "no\n").Pin(bg, f.url, ""); !errors.Is(err, ErrDeclined) {
 		t.Fatalf("decline: %v", err)
 	}
 	if _, err := brokerfile.Load(f.dir, f.url); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a declined pin was saved")
 	}
-	if err := f.env(true, "YES\n").Pin(bg, f.url); err != nil {
+	if err := f.env(true, "YES\n").Pin(bg, f.url, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.file().Fingerprint; got != f.pin {
@@ -127,7 +128,7 @@ func TestPinAcceptAndDecline(t *testing.T) {
 		t.Fatal("the fingerprint was not shown")
 	}
 	// Pinning again with the same key is a no-op that asks nothing.
-	if err := f.env(true, "").Pin(bg, f.url); err != nil {
+	if err := f.env(true, "").Pin(bg, f.url, ""); err != nil {
 		t.Fatalf("re-pin: %v", err)
 	}
 }
@@ -137,7 +138,7 @@ func TestPinConflict(t *testing.T) {
 	if err := brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: "SHA256:OLDOLDOLD"}); err != nil {
 		t.Fatal(err)
 	}
-	err := f.env(true, "yes\n").Pin(bg, f.url)
+	err := f.env(true, "yes\n").Pin(bg, f.url, "")
 	if err == nil || !strings.Contains(err.Error(), "different key") || !strings.Contains(err.Error(), "unpin") {
 		t.Fatalf("got %v", err)
 	}
@@ -167,10 +168,10 @@ func TestUnpinKeepsCredential(t *testing.T) {
 func TestRegisterWritesCredentialAt0600(t *testing.T) {
 	f := newFixture(t)
 	// A claimed broker is needed for pending registrations.
-	if _, err := f.store.Register(bg, "boss", f.claimCode()); err != nil {
+	if _, err := f.store.Register(bg, "boss", f.claimCode(), ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env(true, "yes\n").Register(bg, f.url, "alice"); err != nil {
+	if err := f.env(true, "yes\n").Register(bg, f.url, "alice", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	got := f.file()
@@ -182,7 +183,7 @@ func TestRegisterWritesCredentialAt0600(t *testing.T) {
 	if fi, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("mode: %v %v", fi, err)
 	}
-	if !strings.Contains(f.out.String(), "waiting for the hostmaster") {
+	if !strings.Contains(f.out.String(), "waiting for the hostmaster") || strings.Contains(f.out.String(), "The invite did not") {
 		t.Fatalf("output: %s", f.out)
 	}
 	if strings.Contains(f.out.String(), got.Credential) {
@@ -193,8 +194,8 @@ func TestRegisterWritesCredentialAt0600(t *testing.T) {
 func TestRegisterRefusedMessage(t *testing.T) {
 	f := newFixture(t) // unclaimed: every registration is refused
 	f.savePinned()
-	err := f.env(true, "").Register(bg, f.url, "alice")
-	if err == nil || !strings.Contains(err.Error(), "the name may be taken or the broker may be full") {
+	err := f.env(true, "").Register(bg, f.url, "alice", "", "")
+	if err == nil || !strings.Contains(err.Error(), "the name may be taken or reserved, the invite may be wrong, used or expired, or the broker may not accept registrations right now") {
 		t.Fatalf("got %v", err)
 	}
 	if f.file().Credential != "" {
@@ -228,7 +229,7 @@ func TestMalformedNameRefusedLocallyWithNoRequest(t *testing.T) {
 	f := newFixture(t)
 	for _, name := range []string{"", "a b", "a/b", strings.Repeat("x", 65), "é"} {
 		for _, fn := range []func(*Env) error{
-			func(e *Env) error { return e.Register(bg, f.url, name) },
+			func(e *Env) error { return e.Register(bg, f.url, name, "", "") },
 			func(e *Env) error { return e.Claim(bg, f.url, name) },
 		} {
 			err := fn(f.env(true, "yes\nCODE\n"))
@@ -245,13 +246,13 @@ func TestMalformedNameRefusedLocallyWithNoRequest(t *testing.T) {
 func TestStatusForEachState(t *testing.T) {
 	f := newFixture(t)
 	code := f.claimCode()
-	boss, _ := f.store.Register(bg, "boss", code)
-	pending, _ := f.store.Register(bg, "pend", "")
-	rej, _ := f.store.Register(bg, "rej", "")
+	boss, _ := f.store.Register(bg, "boss", code, "")
+	pending, _ := f.store.Register(bg, "pend", "", "")
+	rej, _ := f.store.Register(bg, "rej", "", "")
 	f.store.Reject(bg, "rej")
-	act, _ := f.store.Register(bg, "act", "")
+	act, _ := f.store.Register(bg, "act", "", "")
 	f.store.Approve(bg, "act")
-	rem, _ := f.store.Register(bg, "rem", "")
+	rem, _ := f.store.Register(bg, "rem", "", "")
 	f.store.Approve(bg, "rem")
 	f.store.Remove(bg, "rem")
 
@@ -325,7 +326,7 @@ func TestUnwritableConfigDirFailsBeforeAnyRequest(t *testing.T) {
 	os.Chmod(ro, 0o500)
 	defer os.Chmod(ro, 0o700)
 	f.dir = filepath.Join(ro, "cfg")
-	if err := f.env(true, "yes\n").Register(bg, f.url, "alice"); err == nil {
+	if err := f.env(true, "yes\n").Register(bg, f.url, "alice", "", ""); err == nil {
 		t.Fatal("register succeeded with an unwritable directory")
 	}
 	if f.hits.Load() != 0 || f.probes.Load() != 0 {
@@ -335,10 +336,10 @@ func TestUnwritableConfigDirFailsBeforeAnyRequest(t *testing.T) {
 
 func TestRegisterOverExistingCredentialNeedsConfirmation(t *testing.T) {
 	f := newFixture(t)
-	f.store.Register(bg, "boss", f.claimCode())
+	f.store.Register(bg, "boss", f.claimCode(), "")
 	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: f.pin, Account: "old", Credential: "old-cred"})
 
-	err := f.env(true, "no\n").Register(bg, f.url, "alice")
+	err := f.env(true, "no\n").Register(bg, f.url, "alice", "", "")
 	if !errors.Is(err, ErrDeclined) {
 		t.Fatalf("got %v", err)
 	}
@@ -351,7 +352,7 @@ func TestRegisterOverExistingCredentialNeedsConfirmation(t *testing.T) {
 	if got := f.file(); got.Credential != "old-cred" {
 		t.Fatalf("credential replaced without confirmation: %+v", got)
 	}
-	if err := f.env(true, "yes\n").Register(bg, f.url, "alice"); err != nil {
+	if err := f.env(true, "yes\n").Register(bg, f.url, "alice", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.file(); got.Account != "alice" || got.Credential == "old-cred" || got.Credential == "" {
@@ -361,9 +362,9 @@ func TestRegisterOverExistingCredentialNeedsConfirmation(t *testing.T) {
 
 func TestWrongPinSurfacesGuidance(t *testing.T) {
 	f := newFixture(t)
-	f.store.Register(bg, "boss", f.claimCode())
+	f.store.Register(bg, "boss", f.claimCode(), "")
 	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: "SHA256:WRONGWRONG"})
-	err := f.env(true, "").Register(bg, f.url, "alice")
+	err := f.env(true, "").Register(bg, f.url, "alice", "", "")
 	var pe *client.PinError
 	if !errors.As(err, &pe) || !strings.Contains(err.Error(), "unpin") {
 		t.Fatalf("got %v", err)
@@ -376,11 +377,11 @@ func TestWrongPinSurfacesGuidance(t *testing.T) {
 func TestStatusShowsBrokerVersionAndFeaturesForActiveAccounts(t *testing.T) {
 	f := newFixture(t)
 	code := f.claimCode()
-	boss, err := f.store.Register(bg, "boss", code)
+	boss, err := f.store.Register(bg, "boss", code, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := f.store.Register(bg, "pend", "")
+	pending, err := f.store.Register(bg, "pend", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +391,7 @@ func TestStatusShowsBrokerVersionAndFeaturesForActiveAccounts(t *testing.T) {
 	if err := e.Status(bg, f.url); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`broker:     version "dev"`, "features:   names, rooms", `this host:  agent-bus "v9.9.9"`, "hostmaster: true"} {
+	for _, want := range []string{`broker:     version "dev"`, "features:   names, rooms, invites", `this host:  agent-bus "v9.9.9"`, "hostmaster: true"} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, f.out)
 		}
@@ -426,5 +427,213 @@ func TestStatusAgainstABrokerFromBeforeNegotiation(t *testing.T) {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, f.out)
 		}
+	}
+}
+
+func (f *fixture) claimed() {
+	f.t.Helper()
+	if _, err := f.store.Register(bg, "boss", f.claimCode(), ""); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestRegisterWithFingerprintPinsWithoutPrompt(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	f.dir = filepath.Join(t.TempDir(), "fresh")
+	if err := f.env(true, "").Register(bg, f.url, "alice", f.pin, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := f.file()
+	if got.Fingerprint != f.pin || got.Credential == "" || got.Account != "alice" {
+		t.Fatalf("file: %+v", got)
+	}
+	out := f.out.String()
+	if !strings.Contains(out, "Fingerprint matches the invite.") || strings.Contains(out, "Trust this broker?") {
+		t.Fatalf("output: %s", out)
+	}
+}
+
+func TestRegisterWithWrongFingerprintSavesNothingAndSendsNoRegistration(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	f.dir = filepath.Join(t.TempDir(), "fresh")
+	other := identity.FingerprintSPKI([]byte("another key"))
+	hits := f.hits.Load()
+	err := f.env(true, "yes\n").Register(bg, f.url, "alice", other, "")
+	if err == nil || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), f.pin) ||
+		!strings.Contains(err.Error(), "impersonated") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := brokerfile.Load(f.dir, f.url); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a mismatch saved a file")
+	}
+	if f.hits.Load() != hits {
+		t.Fatal("a registration request reached the broker")
+	}
+}
+
+func TestMalformedFingerprintFailsBeforeAnyProbe(t *testing.T) {
+	f := newFixture(t)
+	for name, err := range map[string]error{
+		"register": f.env(true, "").Register(bg, f.url, "alice", "SHA256:short", ""),
+		"pin":      f.env(true, "").Pin(bg, f.url, "nonsense"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "not a valid fingerprint") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.probes.Load() != 0 || f.hits.Load() != 0 {
+		t.Fatal("a malformed fingerprint reached the network")
+	}
+}
+
+func TestFingerprintAgainstAnExistingPin(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	f.savePinned()
+	other := identity.FingerprintSPKI([]byte("another key"))
+	err := f.env(true, "").Register(bg, f.url, "alice", other, "")
+	if err == nil || !strings.Contains(err.Error(), "already pinned") || !strings.Contains(err.Error(), other) || !strings.Contains(err.Error(), "unpin") {
+		t.Fatalf("different: %v", err)
+	}
+	if f.file().Fingerprint != f.pin || f.file().Credential != "" {
+		t.Fatal("the file changed")
+	}
+	if err := f.env(true, "").Pin(bg, f.url, other); err == nil || !strings.Contains(err.Error(), "already pinned") {
+		t.Fatalf("pin different: %v", err)
+	}
+	// Equal: proceeds.
+	if err := f.env(true, "").Register(bg, f.url, "alice", f.pin, ""); err != nil {
+		t.Fatalf("equal: %v", err)
+	}
+	if err := f.env(true, "").Pin(bg, f.url, f.pin); err != nil {
+		t.Fatalf("pin equal: %v", err)
+	}
+	if !strings.Contains(f.out.String(), "already pinned") {
+		t.Fatalf("output: %s", f.out)
+	}
+}
+
+func TestPinWithFingerprint(t *testing.T) {
+	f := newFixture(t)
+	other := identity.FingerprintSPKI([]byte("another key"))
+	if err := f.env(true, "yes\n").Pin(bg, f.url, other); err == nil || !strings.Contains(err.Error(), "invite") {
+		t.Fatalf("mismatch: %v", err)
+	}
+	if _, err := brokerfile.Load(f.dir, f.url); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a mismatch saved a pin")
+	}
+	f.out.Reset()
+	if err := f.env(true, "").Pin(bg, f.url, f.pin); err != nil {
+		t.Fatal(err)
+	}
+	if f.file().Fingerprint != f.pin || strings.Contains(f.out.String(), "Trust this broker?") || !strings.Contains(f.out.String(), "Fingerprint matches the invite.") {
+		t.Fatalf("pin: %+v\n%s", f.file(), f.out)
+	}
+}
+
+func TestRegisterWithInviteActiveAndRefusalTexts(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	f.savePinned()
+	// An invite is created through the store, as the broker would.
+	inv, _, err := f.store.CreateInvite(bg, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reserved without the code, and a wrong code: the same uniform text.
+	for _, code := range []string{"", "wrong"} {
+		err := f.env(true, "").Register(bg, f.url, "guest", "", code)
+		if err == nil || !strings.Contains(err.Error(), "the invite may be wrong, used or expired") {
+			t.Fatalf("code %q: %v", code, err)
+		}
+	}
+	if err := f.env(true, "").Register(bg, f.url, "guest", "", inv.Code); err != nil {
+		t.Fatal(err)
+	}
+	out := f.out.String()
+	if !strings.Contains(out, `Registered "guest"`) || !strings.Contains(out, "the account is active") || strings.Contains(out, "waiting for the hostmaster") {
+		t.Fatalf("output: %s", out)
+	}
+	if strings.Contains(out, inv.Code) {
+		t.Fatal("the invite code was printed")
+	}
+}
+
+func TestTOFUPromptMentionsInvitesForRegisterAndPinNotClaim(t *testing.T) {
+	const hint = "ask the hostmaster for an invite command"
+	for cmd, run := range map[string]func(f *fixture) error{
+		"pin":      func(f *fixture) error { return f.env(true, "no\n").Pin(bg, f.url, "") },
+		"register": func(f *fixture) error { return f.env(true, "no\n").Register(bg, f.url, "alice", "", "") },
+		"claim":    func(f *fixture) error { return f.env(true, "no\n").Claim(bg, f.url, "alice") },
+	} {
+		f := newFixture(t)
+		if err := run(f); !errors.Is(err, ErrDeclined) {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		if got := strings.Contains(f.out.String(), hint); got != (cmd != "claim") {
+			t.Errorf("%s: invite line present = %v:\n%s", cmd, got, f.out)
+		}
+	}
+}
+
+// An old broker ignores the invite field and queues the request as pending;
+// the client must report pending, never active.
+func TestRegisterWithInviteAgainstOldBrokerReportsPending(t *testing.T) {
+	var gotInvite atomic.Bool
+	ts, pin := testutil.TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/register" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		gotInvite.Store(strings.Contains(string(body), "some-invite-code"))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"name":"guest","credential":"cred","status":"pending"}`)
+	}))
+	f := &fixture{t: t, url: ts.URL, pin: pin, dir: filepath.Join(t.TempDir(), "cfg"), out: &bytes.Buffer{}}
+	f.savePinned()
+	if err := f.env(true, "").Register(bg, f.url, "guest", "", "some-invite-code"); err != nil {
+		t.Fatal(err)
+	}
+	if !gotInvite.Load() {
+		t.Fatal("the invite code was not sent")
+	}
+	out := f.out.String()
+	if !strings.Contains(out, "waiting for the hostmaster's approval") || strings.Contains(out, "the account is active") {
+		t.Fatalf("output: %s", out)
+	}
+	if !strings.Contains(out, "The invite did not activate the account") {
+		t.Fatalf("no hint that the invite went unused: %s", out)
+	}
+	if got := f.file(); got.Account != "guest" || got.Credential != "cred" {
+		t.Fatalf("file: %+v", got)
+	}
+}
+
+func TestRegisterWithMatchingFingerprintStillConfirmsReplacement(t *testing.T) {
+	f := newFixture(t)
+	f.claimed()
+	brokerfile.Save(f.dir, brokerfile.File{URL: f.url, Fingerprint: f.pin, Account: "old", Credential: "old-cred"})
+
+	err := f.env(true, "no\n").Register(bg, f.url, "alice", f.pin, "")
+	if !errors.Is(err, ErrDeclined) {
+		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(f.out.String(), "Replacing it cannot be undone") || !strings.Contains(f.out.String(), `"old"`) {
+		t.Fatalf("no replacement confirmation:\n%s", f.out)
+	}
+	if got := f.file(); got.Credential != "old-cred" {
+		t.Fatalf("credential replaced without confirmation: %+v", got)
+	}
+	if f.hits.Load() != 0 {
+		t.Fatal("a register request was sent without confirmation")
+	}
+	if err := f.env(true, "yes\n").Register(bg, f.url, "alice", f.pin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.file(); got.Account != "alice" || got.Credential == "old-cred" || got.Credential == "" {
+		t.Fatalf("not replaced after yes: %+v", got)
 	}
 }

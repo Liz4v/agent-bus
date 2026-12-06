@@ -2,6 +2,7 @@ package broker
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestOpenWithoutVersionAnswersFullFeatures(t *testing.T) {
 	e.srv.SetBuild("v1.0.0", nil)
 	for name, body := range map[string]any{"object": struct{}{}, "empty": "", "no version": `{}`} {
 		code, r, b := e.open(e.credential(), body)
-		if code != 201 || r.BrokerVersion != "v1.0.0" || len(r.Features) != 1 || r.Features[0] != protocol.FeatureRooms {
+		if code != 201 || r.BrokerVersion != "v1.0.0" || !reflect.DeepEqual(r.Features, protocol.Features) {
 			t.Errorf("%s: %d %s", name, code, b)
 		}
 	}
@@ -86,7 +87,7 @@ func TestDeclareAnswersFullListAndIgnoresUnknown(t *testing.T) {
 	code, b := e.declare(r.SessionToken, protocol.FeaturesRequest{Version: "v0.9.0", Features: []string{"zz-unknown"}})
 	var fr protocol.FeaturesResponse
 	json.Unmarshal(b, &fr)
-	if code != 200 || fr.BrokerVersion != "v1.0.0" || len(fr.Features) != 1 || fr.Features[0] != protocol.FeatureRooms {
+	if code != 200 || fr.BrokerVersion != "v1.0.0" || !reflect.DeepEqual(fr.Features, protocol.Features) {
 		t.Fatalf("declare: %d %s", code, b)
 	}
 }
@@ -177,7 +178,7 @@ func TestSyncAndAccountCarryBrokerVersion(t *testing.T) {
 	code, b := e.do(cred, "GET", "/v1/account", nil)
 	var ar protocol.AccountResponse
 	json.Unmarshal(b, &ar)
-	if code != 200 || ar.BrokerVersion != "v1.0.0" || len(ar.Features) != 1 {
+	if code != 200 || ar.BrokerVersion != "v1.0.0" || !reflect.DeepEqual(ar.Features, protocol.Features) {
 		t.Errorf("account: %d %s", code, b)
 	}
 }

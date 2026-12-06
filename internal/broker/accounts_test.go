@@ -33,7 +33,7 @@ func (e *acctEnv) claim(name string) RegisterResult {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	res, err := e.s.Register(bg, name, code)
+	res, err := e.s.Register(bg, name, code, "")
 	if err != nil {
 		e.t.Fatalf("claim %s: %v", name, err)
 	}
@@ -42,7 +42,7 @@ func (e *acctEnv) claim(name string) RegisterResult {
 
 func (e *acctEnv) pending(name string) RegisterResult {
 	e.t.Helper()
-	res, err := e.s.Register(bg, name, "")
+	res, err := e.s.Register(bg, name, "", "")
 	if err != nil {
 		e.t.Fatalf("register %s: %v", name, err)
 	}
@@ -97,7 +97,7 @@ func TestClaimOnUnclaimedBroker(t *testing.T) {
 	}
 	// The code was consumed: the same code no longer works.
 	code, _, _ := e.s.IssueClaim(bg)
-	if _, err := e.s.Register(bg, "other", code); err != nil {
+	if _, err := e.s.Register(bg, "other", code, ""); err != nil {
 		t.Fatalf("recovery claim with a fresh code: %v", err)
 	}
 }
@@ -114,7 +114,7 @@ func TestConcurrentClaimsExactlyOneWins(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[i] = e.s.Register(bg, fmt.Sprintf("boss%d", i), code)
+			_, errs[i] = e.s.Register(bg, fmt.Sprintf("boss%d", i), code, "")
 		}()
 	}
 	wg.Wait()
@@ -135,7 +135,7 @@ func TestConcurrentClaimsExactlyOneWins(t *testing.T) {
 
 func TestRegisterWithoutCodeWhenUnclaimedRefused(t *testing.T) {
 	e := newAcctEnv(t)
-	if _, err := e.s.Register(bg, "alice", ""); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "alice", "", ""); err != ErrRegistrationRefused {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -155,7 +155,7 @@ func TestPendingApproveRejectRemoveFlow(t *testing.T) {
 	if e.status(a.Credential) != protocol.AccountActive {
 		t.Fatal("alice not active")
 	}
-	if _, err := e.s.Reject(bg, "bob"); err != nil {
+	if _, _, err := e.s.Reject(bg, "bob"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.status(b.Credential); got != protocol.AccountRejected {
@@ -195,7 +195,7 @@ func TestWrongStateAndMissingAccounts(t *testing.T) {
 	wrong := errWrongState("")
 	_, err := e.s.Approve(bg, "act")
 	want(err, wrong)
-	_, err = e.s.Reject(bg, "act")
+	_, _, err = e.s.Reject(bg, "act")
 	want(err, wrong)
 	_, _, err = e.s.Remove(bg, "pend")
 	want(err, wrong)
@@ -205,7 +205,7 @@ func TestWrongStateAndMissingAccounts(t *testing.T) {
 	want(err, wrong)
 	_, err = e.s.Approve(bg, "ghost")
 	want(err, ErrNoSuchAccount)
-	_, err = e.s.Reject(bg, "ghost")
+	_, _, err = e.s.Reject(bg, "ghost")
 	want(err, ErrNoSuchAccount)
 	_, _, err = e.s.Remove(bg, "ghost")
 	want(err, ErrNoSuchAccount)
@@ -216,17 +216,24 @@ func TestWrongStateAndMissingAccounts(t *testing.T) {
 
 func TestCapAtRegistrationAndApproval(t *testing.T) {
 	e := newAcctEnv(t)
-	e.claim("boss")
+	boss := e.claim("boss")
 	if _, err := e.s.SetMaxAccounts(bg, 2); err != nil {
 		t.Fatal(err)
 	}
 	e.active("a") // boss + a = 2 = cap
-	if _, err := e.s.Register(bg, "b", ""); err != ErrRegistrationRefused {
-		t.Fatalf("register at cap: %v", err)
+	// A registration at the cap waits as pending, and the hostmaster's
+	// subscribed session hears of it.
+	bossSession := e.session(boss.Credential)
+	if _, err := e.s.SetAdminSub(bg, bossSession, true); err != nil {
+		t.Fatal(err)
 	}
-	// Approval re-checks the cap: raise it, register two, lower it again.
-	e.s.SetMaxAccounts(bg, 4)
 	e.pending("b")
+	if rs := sync0(t, e.s, bossSession, protocol.SyncRequest{}); len(rs.Messages) != 1 ||
+		rs.Messages[0].Kind != protocol.KindRegistrationPending || rs.Messages[0].Text != "b" {
+		t.Fatalf("events at the cap: %+v", rs.Messages)
+	}
+	// Approval re-checks the cap: raise it, register another, lower it again.
+	e.s.SetMaxAccounts(bg, 4)
 	e.pending("c")
 	e.s.SetMaxAccounts(bg, 3)
 	if _, err := e.s.Approve(bg, "b"); err != nil {
@@ -244,9 +251,7 @@ func TestCapAtRegistrationAndApproval(t *testing.T) {
 	if n != 3 {
 		t.Fatalf("active = %d", n)
 	}
-	if _, err := e.s.Register(bg, "d", ""); err != ErrRegistrationRefused {
-		t.Fatalf("register over a lowered cap: %v", err)
-	}
+	e.pending("d") // queued over a lowered cap
 	if _, err := e.s.Approve(bg, "c"); err != ErrAccountLimit {
 		t.Fatalf("approve over a lowered cap: %v", err)
 	}
@@ -258,8 +263,10 @@ func TestDefaultCapIsFive(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		e.active(fmt.Sprintf("u%d", i))
 	}
-	if _, err := e.s.Register(bg, "u5", ""); err != ErrRegistrationRefused {
-		t.Fatalf("the 6th active account was allowed: %v", err)
+	// The 6th registration queues; approving it fails until the cap is raised.
+	e.pending("u5")
+	if _, err := e.s.Approve(bg, "u5"); err != ErrAccountLimit {
+		t.Fatalf("the 6th active account was approved: %v", err)
 	}
 }
 
@@ -270,7 +277,7 @@ func TestPendingLimit(t *testing.T) {
 	for i := 0; i < protocol.PendingLimit; i++ {
 		e.pending(fmt.Sprintf("p%d", i))
 	}
-	if _, err := e.s.Register(bg, "extra", ""); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "extra", "", ""); err != ErrRegistrationRefused {
 		t.Fatalf("pending limit not enforced: %v", err)
 	}
 	if !strings.Contains(e.logs.String(), "too many pending") {
@@ -330,7 +337,7 @@ func TestIdenticalRefusalsAndLoggedReasons(t *testing.T) {
 	}
 	var refusals []*Error
 	for _, c := range cases {
-		_, err := e.s.Register(bg, c.name, "")
+		_, err := e.s.Register(bg, c.name, "", "")
 		var be *Error
 		if !errors.As(err, &be) {
 			t.Fatalf("%s: %v", c.name, err)
@@ -340,18 +347,60 @@ func TestIdenticalRefusalsAndLoggedReasons(t *testing.T) {
 			t.Errorf("%s: reason %q not logged", c.name, c.reason)
 		}
 	}
-	// Active cap, from a state with room for pending rows.
+	// The active cap no longer refuses: the request queues.
 	e2 := newAcctEnv(t)
 	e2.claim("boss")
 	e2.s.SetMaxAccounts(bg, 1)
-	_, err := e2.s.Register(bg, "late", "")
-	var be *Error
-	if !errors.As(err, &be) {
+	e2.pending("late")
+	// Invite reasons, from a broker with a live invite for "guest".
+	inv, _, err := e.s.CreateInvite(bg, "guest")
+	if err != nil {
 		t.Fatal(err)
 	}
-	refusals = append(refusals, be)
-	if !strings.Contains(e2.logs.String(), "active account limit") {
-		t.Errorf("cap reason not logged: %s", e2.logs.String())
+	other, _, err := e.s.CreateInvite(bg, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := e.s.CreateInvite(bg, "stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	used, _, err := e.s.CreateInvite(bg, "usedup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.SetMaxAccounts(bg, 1000)
+	if _, err := e.s.Register(bg, "usedup", "", used.Code); err != nil {
+		t.Fatal(err)
+	}
+	e.clk.Advance(protocol.InviteExpiry + time.Second)
+	fresh, _, err := e.s.CreateInvite(bg, "guest2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, code, reason string }{
+		{"guest2", "", "name reserved by an invite"},
+		{"guest2", "wrong-code", "bad invite"},
+		{"guest2", other.Code, "bad invite"},
+		{"stale", old.Code, "bad invite"},
+		{"usedup", used.Code, "name taken"},
+		{"nobody", fresh.Code, "bad invite"},
+		{"guest", inv.Code, "bad invite"},
+	} {
+		_, err := e.s.Register(bg, c.name, "", c.code)
+		var be *Error
+		if !errors.As(err, &be) {
+			t.Fatalf("%s/%s: %v", c.name, c.reason, err)
+		}
+		refusals = append(refusals, be)
+		if !strings.Contains(e.logs.String(), c.reason) {
+			t.Errorf("%s: reason %q not logged", c.name, c.reason)
+		}
+	}
+	for _, code := range []string{inv.Code, other.Code, old.Code, used.Code, fresh.Code} {
+		if strings.Contains(e.logs.String(), code) {
+			t.Fatalf("an invite code reached the log")
+		}
 	}
 	for _, r := range refusals {
 		if r.Status != 403 || r.Code != protocol.CodeRegistrationRefused || r.Message != refusals[0].Message {
@@ -426,7 +475,7 @@ func TestRecoveryReplacesHostmaster(t *testing.T) {
 	if err != nil || mode != protocol.ClaimModeRecover {
 		t.Fatalf("mode %q %v", mode, err)
 	}
-	res, err := e.s.Register(bg, "boss", code) // the same name is allowed
+	res, err := e.s.Register(bg, "boss", code, "") // the same name is allowed
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -452,7 +501,7 @@ func TestRecoveryReplacesHostmaster(t *testing.T) {
 		t.Fatalf("recovery not logged: %s", e.logs.String())
 	}
 	// The recovery code is single-use.
-	if _, err := e.s.Register(bg, "again", code); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "again", code, ""); err != ErrRegistrationRefused {
 		t.Fatalf("reused recovery code: %v", err)
 	}
 }
@@ -460,16 +509,16 @@ func TestRecoveryReplacesHostmaster(t *testing.T) {
 func TestClaimNameChecks(t *testing.T) {
 	e := newAcctEnv(t)
 	code, _, _ := e.s.IssueClaim(bg)
-	if _, err := e.s.Register(bg, "bad name", code); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "bad name", code, ""); err != ErrRegistrationRefused {
 		t.Fatalf("invalid name in a claim: %v", err)
 	}
 	// A refused claim does not consume the code.
-	if _, err := e.s.Register(bg, "boss", code); err != nil {
+	if _, err := e.s.Register(bg, "boss", code, ""); err != nil {
 		t.Fatalf("code consumed by a refused claim: %v", err)
 	}
 	e.pending("carol")
 	code, _, _ = e.s.IssueClaim(bg)
-	if _, err := e.s.Register(bg, "CAROL", code); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "CAROL", code, ""); err != ErrRegistrationRefused {
 		t.Fatalf("recovery claim with a pending account's name: %v", err)
 	}
 	// The failed recovery rolled back: the old hostmaster is intact.
@@ -480,7 +529,7 @@ func TestClaimNameChecks(t *testing.T) {
 	}
 	e.active("dave")
 	code, _, _ = e.s.IssueClaim(bg)
-	if _, err := e.s.Register(bg, "dave", code); err != ErrRegistrationRefused {
+	if _, err := e.s.Register(bg, "dave", code, ""); err != ErrRegistrationRefused {
 		t.Fatalf("recovery claim with an active account's name: %v", err)
 	}
 }
