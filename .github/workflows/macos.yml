@@ -16,6 +16,10 @@ on:
         type: choice
         options: [macos-latest, macos-15, macos-14, macos-15-intel]
         default: macos-latest
+      checks:
+        description: run gofmt, vet and the tests before the session
+        type: boolean
+        default: true
       session:
         description: open an SSH session over Tailscale after the checks
         type: boolean
@@ -47,10 +51,13 @@ jobs:
           spctl --status || true
           go version; just --version
       - name: gofmt
+        if: inputs.checks != false
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: vet
+        if: inputs.checks != false
         run: go vet ./... && GOOS=windows go vet ./...
       - name: test
+        if: inputs.checks != false
         run: just test
       - name: build
         run: just build && dist/agent-bus version && file dist/agent-bus && codesign -dv dist/agent-bus
