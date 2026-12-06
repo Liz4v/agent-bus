@@ -175,7 +175,10 @@ def run_line(line, shim, jobs, argv, label):
     elif cmd == "signal":
         shim.proc.send_signal(sigval(rest))
     elif cmd == "quit":
-        shim.proc.stdin.close()
+        try:
+            shim.proc.stdin.close()
+        except OSError:  # the shim is already gone
+            pass
         try:
             rc = shim.proc.wait(timeout=15)
             print(f"[shim exit {rc}]")
