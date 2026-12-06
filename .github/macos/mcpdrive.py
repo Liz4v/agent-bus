@@ -125,6 +125,13 @@ def sigval(name):
 
 
 def agent_bus_binary(argv):
+    """The binary the hook command runs: $MCPDRIVE_AGENT_BUS, else the first
+    argument named agent-bus (the shim argv may start with env or sh)."""
+    if os.environ.get("MCPDRIVE_AGENT_BUS"):
+        return os.environ["MCPDRIVE_AGENT_BUS"]
+    for a in argv:
+        if os.path.basename(a) == "agent-bus":
+            return a
     return argv[0]
 
 
