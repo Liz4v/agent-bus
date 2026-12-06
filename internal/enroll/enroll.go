@@ -75,8 +75,10 @@ func DefaultEnv() (*Env, error) {
 }
 
 // IsTTYReader reports whether r is a terminal: an *os.File that is a
-// character device, or on Windows a Cygwin/MSYS pty (Git Bash's mintty),
-// which Go sees as a named pipe.
+// terminal device, or on Windows a Cygwin/MSYS pty (Git Bash's mintty),
+// which Go sees as a named pipe. Being a character device is not enough:
+// /dev/null (and NUL on Windows) is one, and it is the stdin of Claude
+// Code's Bash tool, so an agent would pass the human-only gate.
 func IsTTYReader(r io.Reader) bool {
 	f, ok := r.(*os.File)
 	if !ok {
@@ -89,10 +91,7 @@ func IsTTYReader(r io.Reader) bool {
 func StdinIsTTY() bool { return isTerminal(os.Stdin) }
 
 func isTerminal(f *os.File) bool {
-	if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		return true
-	}
-	return isatty.IsCygwinTerminal(f.Fd()) // always false outside Windows
+	return isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()) // Cygwin: always false outside Windows
 }
 
 func (e *Env) probe(ctx context.Context, url string) (string, error) {
