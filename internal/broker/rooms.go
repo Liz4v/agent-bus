@@ -263,6 +263,8 @@ func ctxArgs(c protocol.Context) []any {
 func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRoomRequest) (protocol.RoomView, int64, error) {
 	var view protocol.RoomView
 	var replacedID int64
+	var tookName string
+	var tookUnread int
 	err := s.update(ctx, func(tx *Tx) error {
 		// 1. request-only checks.
 		if !protocol.ValidName(req.Room) {
@@ -324,6 +326,7 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 		}
 		// 4. the account's seat is held by another session: takeover.
 		var held int64
+		tookName, tookUnread = "", 0
 		err = tx.QueryRowContext(ctx, "SELECT session_id FROM seats WHERE room_id = ? AND account_id = ?", roomID, acct).Scan(&held)
 		takeover := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -337,15 +340,22 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
   ctx_remote = ?, ctx_branch = ?, ctx_commit = ?, ctx_directory = ?, ctx_note = ? WHERE room_id = ? AND account_id = ?`, args...); err != nil {
 				return err
 			}
-			var hash []byte
-			if err := tx.QueryRowContext(ctx, "SELECT token_hash FROM sessions WHERE id = ?", held).Scan(&hash); err != nil {
+			if err := tx.markReplaced(held, acct); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO replaced(token_hash, account_id, at) VALUES(?,?,?)", hash, acct, tx.now); err != nil {
+			// A nameless new session inherits the old session's name, its
+			// unread 1-to-1 rows and its partners, so nobody sees peer_left.
+			if _, _, has, err := tx.sessionName(session); err != nil {
 				return err
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM replaced WHERE at <= ?", tx.now-int64(protocol.ReplacedKeep.Seconds())); err != nil {
-				return err
+			} else if !has {
+				if hn, hk, hok, err := tx.sessionName(held); err != nil {
+					return err
+				} else if hok {
+					if tookUnread, err = tx.takeOverName(held, session, hn, hk); err != nil {
+						return err
+					}
+					tookName = hn
+				}
 			}
 			if err := tx.deleteSession(held, reasonReplaced); err != nil {
 				return err
@@ -387,6 +397,7 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			return err
 		}
 		view.Created, view.Replaced = created, takeover
+		view.TookName, view.TookUnread = tookName, tookUnread
 		sid := strconv.FormatInt(session, 10)
 		tx.afterCommit = append(tx.afterCommit, func() {
 			if created {
@@ -394,6 +405,10 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			}
 			if takeover {
 				tx.log.Info("room seat taken over", "room", roomName, "account", accountName, "session", sid, "replaced", held)
+				if tookName != "" {
+					tx.log.Info("name taken over", "name", tookName, "account", accountName, "session", sid,
+						"replaced", held, "unread", tookUnread, "via", "room")
+				}
 			} else {
 				tx.log.Info("room joined", "room", roomName, "account", accountName, "session", sid)
 			}

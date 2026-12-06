@@ -5,11 +5,11 @@
 > Design, dependencies and parallelisation are in Architect.md (D1-D11 refer to its decisions).
 
 ### Layer: Protocol
-- [ ] Step 1: `internal/protocol/protocol.go`: add `CodeNameOwnSession = "name_own_session"`, `ClaimNameRequest.Takeover` (`takeover,omitempty`), and `ClaimNameResponse.TakenOver` (`taken_over,omitempty`) and `Unread` (`unread,omitempty`). Done: `go build ./...` passes.
-- [ ] Step 2: `internal/protocol/rooms.go`: add `RoomView.TookName` (`took_name,omitempty`) and `TookUnread` (`took_unread,omitempty`). Reword the `CodeSessionReplaced` and `ReplacedKeep` comments to cover a name takeover too. Done: builds.
-- [ ] Step 3: `internal/protocol/features.go`: add `FeatureNameTakeover = "name_takeover"` and append it to `Features`. Both requirement lists stay empty. Done: builds.
-- [ ] Step 4: `internal/protocol/protocol_test.go`: a plain `ClaimNameResponse` and `ClaimNameRequest` marshal exactly as before (no new keys); a takeover response carries `taken_over` and `unread`. Done: test passes.
-- [ ] Step 5: `internal/protocol/features_test.go`: `name_takeover` matches the feature pattern and is in `Features`; `BrokerRequires` and `ClientRequires` are empty. The existing `TestFeaturesListsRoomsAndInvites` (line 83) asserts `Features` deep-equals `{FeatureRooms, FeatureInvites}` and fails once step 3 appends the new name: update it to the three-name list (and rename it to match). Done: `go test ./internal/protocol` passes.
+- [x] Step 1: `internal/protocol/protocol.go`: add `CodeNameOwnSession = "name_own_session"`, `ClaimNameRequest.Takeover` (`takeover,omitempty`), and `ClaimNameResponse.TakenOver` (`taken_over,omitempty`) and `Unread` (`unread,omitempty`). Done: `go build ./...` passes.
+- [x] Step 2: `internal/protocol/rooms.go`: add `RoomView.TookName` (`took_name,omitempty`) and `TookUnread` (`took_unread,omitempty`). Reword the `CodeSessionReplaced` and `ReplacedKeep` comments to cover a name takeover too. Done: builds.
+- [x] Step 3: `internal/protocol/features.go`: add `FeatureNameTakeover = "name_takeover"` and append it to `Features`. Both requirement lists stay empty. Done: builds.
+- [x] Step 4: `internal/protocol/protocol_test.go`: a plain `ClaimNameResponse` and `ClaimNameRequest` marshal exactly as before (no new keys); a takeover response carries `taken_over` and `unread`. Done: test passes.
+- [x] Step 5: `internal/protocol/features_test.go`: `name_takeover` matches the feature pattern and is in `Features`; `BrokerRequires` and `ClientRequires` are empty. The existing `TestFeaturesListsRoomsAndInvites` (line 83) asserts `Features` deep-equals `{FeatureRooms, FeatureInvites}` and fails once step 3 appends the new name: update it to the three-name list (and rename it to match). Done: `go test ./internal/protocol` passes.
 
 ### Layer: Broker
 - [ ] Step 6: `internal/broker/store.go`:

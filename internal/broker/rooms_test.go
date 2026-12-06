@@ -238,8 +238,24 @@ func TestRoomTakeover(t *testing.T) {
 	if len(rows) != 1 || rows[0].Kind != protocol.KindRoomJoined || rows[0].Room.Event != protocol.EventRejoined {
 		t.Fatalf("bob should get exactly one rejoined row, no room_left: %+v", rows)
 	}
-	if got := inboxOf(t, s, partner); countKind(got, protocol.KindPeerLeft) != 1 {
-		t.Fatalf("the 1-to-1 partner must get peer_left: %v", kinds(sync0(t, s, partner, protocol.SyncRequest{})))
+	// The new session held no name: the name, its unread rows and its
+	// partners come along, and nobody sees peer_left.
+	if got := inboxOf(t, s, partner); len(got) != 1 || got[0].Text != "hi" {
+		t.Fatalf("the 1-to-1 partner must see nothing new: %v", got)
+	}
+	if v.TookName != "al" || v.TookUnread != 1 {
+		t.Fatalf("view: TookName=%q TookUnread=%d", v.TookName, v.TookUnread)
+	}
+	r2 := sync0(t, s, s2, protocol.SyncRequest{})
+	if r2.Name != "al" || countKind(r2.Messages, protocol.KindText) != 1 {
+		t.Fatalf("new session: name %q rows %v", r2.Name, kinds(r2))
+	}
+	if got, err := s.ClaimName(bg, s2, "AL"); err != nil || got != "al" {
+		t.Fatalf("claiming the moved name is a no-op: %q %v", got, err)
+	}
+	mustSend(t, s, partner, "al", "again")
+	if m := inboxOf(t, s, s2); len(m) == 0 || m[len(m)-1].FirstContact {
+		t.Fatalf("a partner's next send must not be first contact: %+v", m)
 	}
 	// The seat carries the new wake level and context, and keeps joined_at.
 	var wake, branch string
@@ -711,5 +727,54 @@ func TestRoomMigrationFromV3KeepsData(t *testing.T) {
 	}
 	if tbl != "seats" {
 		t.Fatal("seats table missing")
+	}
+}
+
+func TestRoomTakeoverNewSessionHoldsNameKeepsOldBehaviour(t *testing.T) {
+	s, _ := openTestStore(t)
+	alice := newRoomUser(t, s, "alice")
+	claimAs(t, s, alice.session, "al")
+	joinRoom(t, s, alice, "r", "")
+	partner := named(t, s, "pat")
+	mustSend(t, s, partner, "al", "hello")
+	_, s2, err := s.CreateSession(bg, alice.account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimAs(t, s, s2, "other")
+	v, _, err := s.JoinRoom(bg, s2, protocol.JoinRoomRequest{Room: "r"})
+	if err != nil || !v.Replaced || v.TookName != "" || v.TookUnread != 0 {
+		t.Fatalf("view %+v err %v", v, err)
+	}
+	if got := inboxOf(t, s, partner); countKind(got, protocol.KindPeerLeft) != 1 {
+		t.Fatalf("partner must get peer_left: %v", got)
+	}
+	if r := sync0(t, s, s2, protocol.SyncRequest{}); r.Name != "other" || countKind(r.Messages, protocol.KindText) != 0 {
+		t.Fatalf("unread must be discarded: %+v", r)
+	}
+}
+
+func TestRoomTakeoverDisconnectedHolderSendsReconnectedAndLogs(t *testing.T) {
+	e := newTkEnv(t)
+	me := roomUser{name: "me", session: e.a1, account: e.acct}
+	joinRoom(t, e.s, me, "r", "")
+	e.disconnectOld()
+	_, a2 := e.newSess()
+	v, _, err := e.s.JoinRoom(bg, a2, protocol.JoinRoomRequest{Room: "r"})
+	if err != nil || v.TookName != "alice" {
+		t.Fatalf("view %+v err %v", v, err)
+	}
+	got := inboxOf(t, e.s, e.b)
+	if countKind(got, protocol.KindPeerReconnected) != 1 || countKind(got, protocol.KindPeerLeft) != 0 {
+		t.Fatalf("partner rows: %v", got)
+	}
+	var line string
+	for _, l := range strings.Split(e.logs.String(), "\n") {
+		if strings.Contains(l, "name taken over") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "via=room") || !strings.Contains(line, "name=alice") || strings.Contains(strings.ToLower(line), "token") {
+		t.Fatalf("log line: %q", line)
 	}
 }

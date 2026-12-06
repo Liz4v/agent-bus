@@ -26,9 +26,12 @@ const (
 
 // Error codes carried in ErrorBody.
 const (
-	CodeBadName         = "bad_name"
-	CodeNameTaken       = "name_taken"
-	CodeNameHeld        = "name_held"
+	CodeBadName   = "bad_name"
+	CodeNameTaken = "name_taken"
+	CodeNameHeld  = "name_held"
+	// CodeNameOwnSession (409): the name is held by a still-connected session
+	// of the caller's own account and no takeover was asked for.
+	CodeNameOwnSession  = "name_own_session"
 	CodeNoName          = "no_name"
 	CodeSelfSend        = "self_send"
 	CodeUpgradeRequired = "upgrade_required"
@@ -110,9 +113,16 @@ type FeaturesResponse struct {
 // POST /v1/name
 type ClaimNameRequest struct {
 	Name string `json:"name"`
+	// Takeover asks to take the name over from a still-connected session of
+	// the caller's own account (which ends that session).
+	Takeover bool `json:"takeover,omitempty"`
 }
 type ClaimNameResponse struct {
 	Name string `json:"name"`
+	// TakenOver is set when the name came from an earlier session of the
+	// account; Unread counts the messages and events that moved with it.
+	TakenOver bool `json:"taken_over,omitempty"`
+	Unread    int  `json:"unread,omitempty"`
 }
 
 // DELETE /v1/name. Released is the name that was held, or "" if none was.
