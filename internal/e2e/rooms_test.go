@@ -141,7 +141,7 @@ func TestRoomsEndToEnd(t *testing.T) {
 			t.Errorf("B2 join lacks %q: %s", want, out)
 		}
 	}
-	if !oldBobWait.firedWithin(5*time.Second) || oldBobWait.code != wait.ExitNothing || !strings.Contains(oldBobWait.out, "took over this session's seat") || !strings.Contains(oldBobWait.out, "standup") {
+	if !oldBobWait.firedWithin(5*time.Second) || oldBobWait.code != wait.ExitNothing || !strings.Contains(oldBobWait.out, "took over this session's name or room seat") || !strings.Contains(oldBobWait.out, "standup") {
 		t.Fatalf("old bob's wait: code %d %q", oldBobWait.code, oldBobWait.out)
 	}
 	if strings.Contains(oldBobWait.out, "expired while this host was disconnected") {
@@ -149,7 +149,7 @@ func TestRoomsEndToEnd(t *testing.T) {
 	}
 	// A room_join on the old shim does not take the seat back.
 	text, isErr := b.call("room_join", map[string]any{"room": "standup"})
-	if !isErr || !strings.Contains(text, "took over this session's seat") || !strings.Contains(text, "Not joined") {
+	if !isErr || !strings.Contains(text, "took over this session's name or room seat") || !strings.Contains(text, "Not joined") {
 		t.Fatalf("old bob room_join: %v %s", isErr, text)
 	}
 	if info := b2.ok("room_info", nil); !strings.Contains(info, `account="acct-B" you="true"`) {

@@ -189,6 +189,13 @@ func RenderRoomView(v protocol.RoomView, limit int) string {
 		how = " (you took over your account's seat from an older session)"
 	}
 	fmt.Fprintf(&sb, "\n\nYou are in room %s%s. %d member(s).", safeName(v.Room, "(unnamed)"), how, len(v.Members))
+	if v.TookName != "" {
+		came := ""
+		if v.TookUnread > 0 {
+			came = fmt.Sprintf(" (%d unread message(s) and event(s)): call read", v.TookUnread)
+		}
+		fmt.Fprintf(&sb, " The name %s came with the seat%s.", safeName(v.TookName, "(unnamed)"), came)
+	}
 	for _, m := range v.Members {
 		var a attrs
 		a.add("account", m.Account)

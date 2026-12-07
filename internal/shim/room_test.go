@@ -298,7 +298,7 @@ func TestReplacedSessionRoomJoinReturnsNoticeThenJoins(t *testing.T) {
 	eventuallyDropped(t, s1.sess)
 	// The next room_join of the replaced session returns the notice and does not join.
 	text, isErr := s1.call("room_join", map[string]any{"room": "standup"})
-	if !isErr || !strings.Contains(text, "took over this session's seat") || !strings.Contains(text, "Not joined. Call room_join again only if the user asks you to.") {
+	if !isErr || !strings.Contains(text, "took over this session's name or room seat") || !strings.Contains(text, "Not joined. Call room_join again only if the user asks you to.") {
 		t.Fatalf("first room_join: %v %s", isErr, text)
 	}
 	info := s2.mustOK("room_info", nil)
@@ -321,7 +321,7 @@ func TestRoomPostOnAReplacedTokenShowsTheReplacedNotice(t *testing.T) {
 	s1.m.Stop() // the mirror cannot see the 401 first; the post does
 	s2.mustOK("room_join", map[string]any{"room": "standup"})
 	text, isErr := s1.call("room_post", map[string]any{"kind": "info", "text": "hi"})
-	if !isErr || !strings.Contains(text, "took over this session's seat") || !strings.Contains(text, "room standup") || !strings.Contains(text, notJoined) {
+	if !isErr || !strings.Contains(text, "took over this session's name or room seat") || !strings.Contains(text, "(room standup)") || !strings.Contains(text, notJoined) {
 		t.Fatalf("post: %v %s", isErr, text)
 	}
 	// It must not tell the agent to rejoin: that would take the seat back

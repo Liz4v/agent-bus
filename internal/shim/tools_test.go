@@ -2,6 +2,7 @@ package shim
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -164,7 +165,10 @@ func TestInvalidNamesAndBadArgs(t *testing.T) {
 	}
 	// Refusals from the broker are rendered as they are.
 	a.mustOK("claim_name", map[string]any{"name": "alice"})
-	b := newShim(t, tb)
+	// Every shim of newShim shares one account, so the holder of "alice" is a
+	// session of the caller's own account here; "already in use" is the answer
+	// for another account.
+	b := newShimWith(t, tb, tb.newClient(tb.user("other")), nil, false)
 	if text, isErr := b.call("claim_name", map[string]any{"name": "ALICE"}); !isErr || !strings.Contains(text, "already in use") {
 		t.Fatalf("taken name: %v %s", isErr, text)
 	}
@@ -854,4 +858,152 @@ func TestResolveSetupError(t *testing.T) {
 			t.Errorf("leaks a credential: %s", e)
 		}
 	}
+}
+
+// ownAccountPair returns two shims of one account on a real broker.
+func ownAccountPair(t *testing.T) (*testBroker, *shimEnv, *shimEnv) {
+	t.Helper()
+	tb := newTestBroker(t)
+	cred := tb.user("dana")
+	return tb, newShimWith(t, tb, tb.newClient(cred), nil, false), newShimWith(t, tb, tb.newClient(cred), nil, false)
+}
+
+func TestClaimTakeoverAgainstBrokerWithoutNameTakeoverIsRefusedWithoutARequest(t *testing.T) {
+	sb := newStub(t)
+	sb.openFn = openAnswer("v1.0.0", "rooms", "invites")
+	sb.declare = declareAnswer("v1.0.0", "rooms", "invites")
+	e := sb.shim(t, "v-new")
+	text, isErr := e.call("claim_name", map[string]any{"name": "alice", "takeover": true})
+	if !isErr || !strings.Contains(text, "does not support taking over a name") || !strings.Contains(text, "hostmaster") ||
+		!strings.Contains(text, "A plain claim_name still works") {
+		t.Fatalf("takeover claim: %v %s", isErr, text)
+	}
+	if n := sb.count("POST /v1/name"); n != 0 {
+		t.Fatalf("the refused takeover sent %d claim request(s)", n)
+	}
+	if text, isErr := e.call("claim_name", map[string]any{"name": "alice"}); isErr || !strings.Contains(text, "alice") {
+		t.Fatalf("plain claim: %v %s", isErr, text)
+	}
+	if n := sb.count("POST /v1/name"); n != 1 {
+		t.Fatalf("plain claim requests = %d", n)
+	}
+}
+
+func TestClaimOwnSessionRefusalAsksTheUser(t *testing.T) {
+	_, a, b := ownAccountPair(t)
+	a.mustOK("claim_name", map[string]any{"name": "alice"})
+	text, isErr := b.call("claim_name", map[string]any{"name": "alice"})
+	if !isErr || !strings.Contains(text, "Ask the user") || !strings.Contains(text, "takeover: true") || !strings.Contains(text, "alice") {
+		t.Fatalf("own session: %v %s", isErr, text)
+	}
+	if strings.Contains(text, "already in use") {
+		t.Fatalf("the own-session refusal must not read as another account's: %s", text)
+	}
+}
+
+func TestClaimTakeoverTextReportsUnreadOnlyWhenThereAreSome(t *testing.T) {
+	tb, a, b := ownAccountPair(t)
+	peer := newShimWith(t, tb, tb.newClient(tb.user("bob")), nil, false)
+	a.mustOK("claim_name", map[string]any{"name": "alice"})
+	peer.mustOK("claim_name", map[string]any{"name": "bob"})
+	peer.mustOK("send", map[string]any{"peer": "alice", "text": "hello"})
+	text := b.mustOK("claim_name", map[string]any{"name": "alice", "takeover": true})
+	if !strings.Contains(text, "took over the name alice") || !strings.Contains(text, "1 unread") || !strings.Contains(text, "call read") {
+		t.Fatalf("takeover with unread: %s", text)
+	}
+	if got := b.mustOK("read", map[string]any{"wait_seconds": 5}); !strings.Contains(got, "hello") {
+		t.Fatalf("read: %s", got)
+	}
+
+	_, c, d := ownAccountPair(t)
+	c.mustOK("claim_name", map[string]any{"name": "carol"})
+	text = d.mustOK("claim_name", map[string]any{"name": "carol", "takeover": true})
+	if !strings.Contains(text, "took over the name carol") || strings.Contains(text, "unread") || strings.Contains(text, "call read") {
+		t.Fatalf("takeover without unread: %s", text)
+	}
+}
+
+func TestClaimWhileReplacedPendingIsRefusedWithoutARequest(t *testing.T) {
+	for _, takeover := range []bool{false, true} {
+		tb, a, b := ownAccountPair(t)
+		a.mustOK("claim_name", map[string]any{"name": "alice"})
+		b.mustOK("claim_name", map[string]any{"name": "alice", "takeover": true})
+		eventuallyDropped(t, a.sess)
+		before := tb.hitCount("POST /v1/name")
+		args := map[string]any{"name": "zed"}
+		if takeover {
+			args["takeover"] = true
+		}
+		text, isErr := a.call("claim_name", args)
+		if !isErr || !strings.Contains(text, notClaimed) || !strings.Contains(text, "took over this session's name or room seat") {
+			t.Fatalf("takeover=%v: %v %s", takeover, isErr, text)
+		}
+		if n := tb.hitCount("POST /v1/name"); n != before {
+			t.Fatalf("takeover=%v: the refused claim reached the broker", takeover)
+		}
+		// The notice is delivered: the next claim goes out.
+		if text, isErr := a.call("claim_name", map[string]any{"name": "zed"}); isErr || !strings.Contains(text, "zed") {
+			t.Fatalf("takeover=%v: claim after the notice: %v %s", takeover, isErr, text)
+		}
+	}
+}
+
+func TestClaimWhoseFirstAttemptIsReplacedIsNotRetried(t *testing.T) {
+	for _, takeover := range []bool{false, true} {
+		tb, a, b := ownAccountPair(t)
+		a.mustOK("claim_name", map[string]any{"name": "alice"})
+		a.m.Stop() // the mirror cannot see the 401 first; the claim does
+		b.mustOK("claim_name", map[string]any{"name": "alice", "takeover": true})
+		claims, opens := tb.hitCount("POST /v1/name"), tb.sessions()
+		args := map[string]any{"name": "zed"}
+		if takeover {
+			args["takeover"] = true
+		}
+		text, isErr := a.call("claim_name", args)
+		if !isErr || !strings.Contains(text, notClaimed) || !strings.Contains(text, "took over this session's name or room seat") {
+			t.Fatalf("takeover=%v: %v %s", takeover, isErr, text)
+		}
+		if n := tb.hitCount("POST /v1/name") - claims; n != 1 {
+			t.Fatalf("takeover=%v: %d claim request(s) reached the broker, want exactly 1", takeover, n)
+		}
+		if n := tb.sessions() - opens; n != 0 {
+			t.Fatalf("takeover=%v: a fresh session was opened", takeover)
+		}
+	}
+}
+
+func TestPlainClaimAfterAPlainUnauthorizedStillRetriesOnAFreshSession(t *testing.T) {
+	tb := newTestBroker(t)
+	a := newShim(t, tb)
+	a.mustOK("claim_name", map[string]any{"name": "alice"})
+	a.m.Stop()
+	tb.kill(a.sess.Token())
+	opens := tb.sessions()
+	text, isErr := a.call("claim_name", map[string]any{"name": "zed"})
+	if isErr || !strings.Contains(text, "zed") {
+		t.Fatalf("claim: %v %s", isErr, text)
+	}
+	if n := tb.sessions() - opens; n != 1 {
+		t.Fatalf("fresh sessions opened = %d, want 1", n)
+	}
+}
+
+func TestClaimNameSchemaListsTakeover(t *testing.T) {
+	tb := newTestBroker(t)
+	e := newShim(t, tb)
+	res, err := e.cs.ListTools(bg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range res.Tools {
+		if tl.Name != "claim_name" {
+			continue
+		}
+		raw, _ := json.Marshal(tl.InputSchema)
+		if !strings.Contains(string(raw), `"takeover"`) {
+			t.Fatalf("claim_name schema: %s", raw)
+		}
+		return
+	}
+	t.Fatal("claim_name is not listed")
 }

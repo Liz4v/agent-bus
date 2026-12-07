@@ -200,8 +200,14 @@ func (c *Client) DeleteSelf(ctx context.Context, token string) error {
 // ClaimName claims a broker-wide name for the session. It returns the name the
 // session holds afterwards.
 func (c *Client) ClaimName(ctx context.Context, token, name string) (protocol.ClaimNameResponse, error) {
+	return c.ClaimNameWith(ctx, token, protocol.ClaimNameRequest{Name: name})
+}
+
+// ClaimNameWith is ClaimName with the full request, so a caller can ask for a
+// takeover of a live session of its own account.
+func (c *Client) ClaimNameWith(ctx context.Context, token string, req protocol.ClaimNameRequest) (protocol.ClaimNameResponse, error) {
 	var out protocol.ClaimNameResponse
-	err := c.do(ctx, "", token, "POST", "/v1/name", protocol.ClaimNameRequest{Name: name}, &out, callTimeout)
+	err := c.do(ctx, "", token, "POST", "/v1/name", req, &out, callTimeout)
 	return out, err
 }
 

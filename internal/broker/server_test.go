@@ -785,3 +785,76 @@ func TestShutdownAnswers503NeverEmpty200(t *testing.T) {
 		t.Fatalf("send at shutdown: got %d %s, want 503 %s", code, body, protocol.CodeUnavailable)
 	}
 }
+
+// sessionOf opens another session under an existing account credential.
+func (e *httpEnv) sessionOf(cred string) string {
+	e.t.Helper()
+	code, b := e.do(cred, "POST", "/v1/sessions", struct{}{})
+	if code != 201 {
+		e.t.Fatalf("create session: %d %s", code, b)
+	}
+	var r protocol.CreateSessionResponse
+	json.Unmarshal(b, &r)
+	return r.SessionToken
+}
+
+func TestHTTPClaimTakeover(t *testing.T) {
+	e := newHTTPEnv(t)
+	cred := e.credential()
+	old, fresh := e.sessionOf(cred), e.sessionOf(cred)
+	e.claimOK(old, "alice")
+	peer := e.session()
+	e.claimOK(peer, "bob")
+	if code, b := e.send(peer, "alice", "hi"); code != 202 {
+		t.Fatalf("send: %d %s", code, b)
+	}
+	oldID, err := e.s.SessionByToken(context.Background(), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tr.Touch(oldID)
+
+	// Without the flag the holder is a live session of the same account.
+	code, b := e.claim(fresh, "alice")
+	if code != 409 || errCode(b) != protocol.CodeNameOwnSession {
+		t.Fatalf("plain claim: %d %s", code, b)
+	}
+	code, b = e.do(fresh, "POST", "/v1/name", protocol.ClaimNameRequest{Name: "alice", Takeover: true})
+	if code != 200 {
+		t.Fatalf("takeover: %d %s", code, b)
+	}
+	var r protocol.ClaimNameResponse
+	json.Unmarshal(b, &r)
+	if r.Name != "alice" || !r.TakenOver || r.Unread != 1 {
+		t.Fatalf("response: %+v", r)
+	}
+	if code, _, b := e.sync(old, protocol.SyncRequest{}); code != 401 || errCode(b) != protocol.CodeSessionReplaced {
+		t.Fatalf("old session sync: %d %s", code, b)
+	}
+	if got := e.tr.Get(oldID); !got.IsZero() {
+		t.Fatalf("the replaced session must be forgotten by the tracker, last seen %v", got)
+	}
+}
+
+func TestHTTPClaimTakeoverOtherAccountIdentical(t *testing.T) {
+	e := newHTTPEnv(t)
+	holder := e.session()
+	e.claimOK(holder, "alice")
+	other := e.session()
+	c1, b1 := e.claim(other, "alice")
+	c2, b2 := e.do(other, "POST", "/v1/name", protocol.ClaimNameRequest{Name: "alice", Takeover: true})
+	if c1 != 409 || errCode(b1) != protocol.CodeNameTaken {
+		t.Fatalf("plain: %d %s", c1, b1)
+	}
+	if c1 != c2 || !bytes.Equal(b1, b2) {
+		t.Fatalf("the answer must not depend on the flag:\n%d %s\n%d %s", c1, b1, c2, b2)
+	}
+}
+
+func TestHTTPPlainClaimJSONHasNoNewKeys(t *testing.T) {
+	e := newHTTPEnv(t)
+	code, b := e.claim(e.session(), "plain")
+	if code != 200 || strings.TrimSpace(string(b)) != `{"name":"plain"}` {
+		t.Fatalf("plain claim: %d %s", code, b)
+	}
+}

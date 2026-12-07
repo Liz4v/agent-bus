@@ -349,3 +349,35 @@ func TestRejectAgainstAnOldBrokerAnswering204(t *testing.T) {
 		t.Fatal("an empty 200 was accepted")
 	}
 }
+
+func TestClaimNameWithTakeover(t *testing.T) {
+	c, tb := newBroker(t)
+	a1, _, err := c.CreateSession(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, _, err := c.CreateSession(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := session(t, tb, "bob")
+	if _, err := c.ClaimName(bg, a1, "alice-s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ClaimName(bg, b, "bob-s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(bg, b, "alice-s", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	// The holder is a live session of the same account.
+	_, err = c.ClaimName(bg, a2, "alice-s")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Code != protocol.CodeNameOwnSession || ae.Status != 409 {
+		t.Fatalf("own session: %v", err)
+	}
+	got, err := c.ClaimNameWith(bg, a2, protocol.ClaimNameRequest{Name: "alice-s", Takeover: true})
+	if err != nil || got.Name != "alice-s" || !got.TakenOver || got.Unread != 1 {
+		t.Fatalf("takeover: %+v %v", got, err)
+	}
+}
