@@ -325,3 +325,21 @@ func TestInstallScriptSyntax(t *testing.T) {
 	}
 	_ = e
 }
+
+// A trap replaces a signal's default action: after Ctrl-C the script must end
+// (with the conventional 128+signal status), not carry on to a confusing
+// "could not download" error.
+func TestInterruptEndsTheScript(t *testing.T) {
+	e := newInstallEnv(t)
+	// a curl that interrupts its parent, the script, as Ctrl-C would
+	if err := os.WriteFile(filepath.Join(e.fake, "curl"), []byte("#!/bin/sh\nkill -INT $PPID\nsleep 1\nexit 22\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := e.run(nil)
+	if code != 130 {
+		t.Errorf("exit code = %d, want 130\n%s", code, stderr)
+	}
+	if strings.Contains(stderr, "could not download") {
+		t.Errorf("the script went on after the interrupt:\n%s", stderr)
+	}
+}

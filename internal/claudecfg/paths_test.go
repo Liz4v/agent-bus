@@ -3,6 +3,7 @@ package claudecfg
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -55,7 +56,7 @@ func TestSettingsPathsIncludeTheGitRoot(t *testing.T) {
 	}
 	p := Paths{Config: filepath.Join(t.TempDir(), "c")}
 	got := p.SettingsPaths(sub)
-	want := []string{p.UserSettings(), ProjectSettings(sub), LocalSettings(sub), ProjectSettings(root), LocalSettings(root)}
+	want := []string{p.UserSettings(), ProjectSettings(sub), LocalSettings(sub), LocalSettings(root)}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}
@@ -66,5 +67,31 @@ func TestSettingsPathsIncludeTheGitRoot(t *testing.T) {
 	}
 	if n := len(p.SettingsPaths(root)); n != 3 {
 		t.Errorf("at the root: %d paths", n)
+	}
+}
+
+// TestSettingsPathsManaged: the administrator's file and its drop-ins come
+// last, in name order, so they win.
+func TestSettingsPathsManaged(t *testing.T) {
+	m := t.TempDir()
+	d := filepath.Join(m, "managed-settings.d")
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"20-b.json", "10-a.json", "note.txt"} {
+		if err := os.WriteFile(filepath.Join(d, n), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cwd := t.TempDir()
+	p := Paths{Config: filepath.Join(t.TempDir(), "c"), Managed: m}
+	got := p.SettingsPaths(cwd)
+	want := []string{p.UserSettings(), ProjectSettings(cwd), LocalSettings(cwd),
+		filepath.Join(m, "managed-settings.json"), filepath.Join(d, "10-a.json"), filepath.Join(d, "20-b.json")}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+	if ManagedDir("linux") != "/etc/claude-code" || ManagedDir("plan9") != "" {
+		t.Error("ManagedDir")
 	}
 }
