@@ -1,14 +1,13 @@
 name: macos
 
-# Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md).
-# Every run does the automated checks, then joins the tailnet whose auth key is
-# in the TS_AUTHKEY secret and opens an SSH session restricted to
+# Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md),
+# started by hand only (workflow_dispatch). A run does the automated checks
+# (unless checks=false), then joins the tailnet whose auth key is in the
+# TS_AUTHKEY secret and opens an SSH session restricted to
 # .github/macos/authorized_keys (see .github/macos/session.sh). Without the
-# secret (as in a repository that has not set it) the session is skipped; a
-# push whose head commit message contains [no-session] skips it too.
+# secret (as in a repository that has not set it) or with session=false the
+# session is skipped.
 on:
-  push:
-    branches: [macos]
   workflow_dispatch:
     inputs:
       runner:
@@ -34,7 +33,7 @@ permissions:
 
 jobs:
   macos:
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 240
     env:
       HAS_TS_AUTHKEY: ${{ secrets.TS_AUTHKEY != '' }}
@@ -52,13 +51,13 @@ jobs:
           spctl --status || true
           go version; just --version
       - name: gofmt
-        if: inputs.checks != false
+        if: inputs.checks
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: vet
-        if: inputs.checks != false
+        if: inputs.checks
         run: go vet ./... && GOOS=windows go vet ./...
       - name: test
-        if: inputs.checks != false
+        if: inputs.checks
         run: just test
       - name: build
         run: just build && dist/agent-bus version && file dist/agent-bus && codesign -dv dist/agent-bus
@@ -67,9 +66,7 @@ jobs:
         id: want
         if: "!cancelled()"
         env:
-          WANT: >-
-            ${{ github.event_name == 'workflow_dispatch' && inputs.session ||
-            github.event_name == 'push' && !contains(github.event.head_commit.message, '[no-session]') }}
+          WANT: ${{ inputs.session }}
         run: |
           if [ "$WANT" != true ]; then echo "session not requested"; echo "open=false" >>"$GITHUB_OUTPUT"
           elif [ "$HAS_TS_AUTHKEY" != true ]; then echo "::notice::no TS_AUTHKEY secret in this repository: no session"; echo "open=false" >>"$GITHUB_OUTPUT"
@@ -103,6 +100,6 @@ jobs:
       - name: keep the session open
         if: "!cancelled() && steps.session.outcome == 'success'"
         env:
-          IDLE_MINUTES: ${{ inputs.idle_minutes || '30' }}
+          IDLE_MINUTES: ${{ inputs.idle_minutes }}
           SESSION_FILE: ${{ runner.temp }}/ssh-session.txt
         run: .github/macos/session.sh watch
