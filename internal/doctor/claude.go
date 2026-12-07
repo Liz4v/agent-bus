@@ -131,7 +131,10 @@ func (e *Env) checkRegistration(ctx context.Context, st *state, r claudecfg.Regi
 			cmd = p
 		}
 	}
-	if !e.isThisBinary(cmd) {
+	// Only a registration the user's own Claude Code configuration holds is
+	// run for its version: a project .mcp.json comes with a cloned
+	// repository, and Claude Code asks before starting its servers.
+	if r.Scope != claudecfg.ScopeProject && !e.isThisBinary(cmd) {
 		if v := e.binaryVersion(ctx, cmd); v != "" && v != e.version() {
 			level = Warn
 			msg += fmt.Sprintf("; it is agent-bus %s, this binary is %s", v, e.version())
@@ -159,20 +162,33 @@ func (e *Env) checkRegistration(ctx context.Context, st *state, r claudecfg.Regi
 	return append(out, Check{Area: area, Level: OK, Msg: "broker " + url})
 }
 
-var shellCmdRe = regexp.MustCompile(`^\s*(?:"([^"]*)"|'([^']*)'|(\S+))`)
+// shellCmdRe takes the program of a shell command: it skips leading NAME=value
+// assignments, then reads a quoted or a bare word.
+var shellCmdRe = regexp.MustCompile(`^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*(?:"([^"]*)"|'([^']*)'|(\S+))`)
 
-// hookCommand extracts the program a hook handler starts.
-func hookCommand(h claudecfg.StopHook) string {
+// hookCommand extracts the program a hook handler starts and expands what the
+// shell would: a leading ~ and $HOME or ${HOME}. unresolved is true when the
+// word still holds a variable or a command substitution that doctor cannot
+// work out, so a missing file is not proof that the hook fails.
+func (e *Env) hookCommand(h claudecfg.StopHook) (cmd string, unresolved bool) {
 	if h.Exec {
-		return h.Command
+		return h.Command, false
 	}
 	m := shellCmdRe.FindStringSubmatch(h.Command)
 	for _, g := range m[1:] {
 		if g != "" {
-			return g
+			cmd = g
+			break
 		}
 	}
-	return ""
+	if e.Home != "" {
+		switch {
+		case cmd == "~" || strings.HasPrefix(cmd, "~/"):
+			cmd = e.Home + cmd[1:]
+		}
+		cmd = strings.NewReplacer("${HOME}", e.Home, "$HOME", e.Home).Replace(cmd)
+	}
+	return cmd, strings.ContainsAny(cmd, "$`") || strings.HasPrefix(cmd, "~")
 }
 
 func (e *Env) checkStopHook(ctx context.Context, cs *claudeState) []Check {
@@ -206,7 +222,13 @@ func (e *Env) checkStopHook(ctx context.Context, cs *claudeState) []Check {
 	}
 	var execForm bool
 	for _, h := range hooks {
-		cmd := hookCommand(h)
+		cmd, unresolved := e.hookCommand(h)
+		if !e.commandExists(cmd) && unresolved {
+			out = append(out, Check{Area: "stop hook", Level: Warn,
+				Msg: fmt.Sprintf("the Stop hook in %s starts %q, which doctor cannot resolve without a shell", settings, cmd),
+				Fix: "check that the program exists, or a person runs agent-bus setup again in a terminal"})
+			continue
+		}
 		if !e.commandExists(cmd) {
 			out = append(out, Check{Area: "stop hook", Level: Fail,
 				Msg: fmt.Sprintf("the Stop hook in %s starts %q, which does not exist", settings, cmd),
@@ -346,6 +368,7 @@ func (e *Env) checkSandbox() []Check {
 	if err != nil {
 		return nil
 	}
+	raw := exe
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = r
 	}
@@ -358,7 +381,11 @@ func (e *Env) checkSandbox() []Check {
 	}
 	wakeDir, _ := shim.CheckWakeDir(shim.WakeOptions{RuntimeDir: e.RuntimeDir, TempDir: e.TempDir, UID: e.UID})
 	pattern := claudecfg.ShellQuote(exe) + " wait --socket *"
-	sb := claudecfg.Sandbox(e.Claude.SettingsPaths(e.Cwd), e.GOOS, wakeDir, pattern)
+	var alt []string
+	if raw != exe { // wake_command prints the path as the shim was started
+		alt = append(alt, claudecfg.ShellQuote(raw)+" wait --socket *")
+	}
+	sb := claudecfg.Sandbox(e.Claude.SettingsPaths(e.Cwd), e.GOOS, wakeDir, pattern, alt...)
 	switch {
 	case sb.Skipped:
 		return nil

@@ -237,3 +237,31 @@ func TestWriteSettingsFollowsSymlink(t *testing.T) {
 		t.Errorf("backup %s not beside the target", res.Backup)
 	}
 }
+
+// With the Claude Code version unknown a new handler is the shell form, which
+// every version runs, and an existing one is kept as it is.
+func TestApplyStopHookShell(t *testing.T) {
+	out, change, err := ApplyStopHookShell([]byte(`{}`), exe)
+	if err != nil || change != ChangeAdded {
+		t.Fatalf("%v %s", err, change)
+	}
+	h := stopHandlers(t, out)
+	if len(h) != 1 || h[0].Exec || h[0].Command != ShellHookCommand(exe) || strings.Contains(string(out), `"args"`) {
+		t.Fatalf("%+v\n%s", h, out)
+	}
+	for _, in := range []string{string(out), `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agent-bus hook stop"}]}]}}`} {
+		again, change, err := ApplyStopHookShell([]byte(in), exe)
+		if err != nil || change != ChangeNone || string(again) != in {
+			t.Errorf("an existing handler should be kept: %v %s\n%s", err, change, again)
+		}
+	}
+	// the exec form that is there stays too, and a duplicate still goes
+	two := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agent-bus","args":["hook","stop"]},{"type":"command","command":"agent-bus hook stop"}]}]}}`
+	got, change, err := ApplyStopHookShell([]byte(two), exe)
+	if err != nil || change != ChangeUpdated {
+		t.Fatalf("%v %s", err, change)
+	}
+	if h := stopHandlers(t, got); len(h) != 1 || !h[0].Exec {
+		t.Errorf("%+v", h)
+	}
+}

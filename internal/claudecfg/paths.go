@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 )
 
 // ConfigDir is $CLAUDE_CONFIG_DIR, else ~/.claude.
@@ -26,6 +28,22 @@ func ConfigDir() (string, error) {
 // Paths holds the locations derived from one config directory.
 type Paths struct {
 	Config string
+	// Managed is the directory of the administrator's managed settings
+	// ("" when there is none to read, as in tests).
+	Managed string
+}
+
+// ManagedDir is where an administrator's managed-settings.json lives for goos.
+func ManagedDir(goos string) string {
+	switch goos {
+	case "linux":
+		return "/etc/claude-code"
+	case "darwin":
+		return "/Library/Application Support/ClaudeCode"
+	case "windows":
+		return `C:\Program Files\ClaudeCode`
+	}
+	return ""
 }
 
 // NewPaths returns the paths for the current environment.
@@ -34,7 +52,7 @@ func NewPaths() (Paths, error) {
 	if err != nil {
 		return Paths{}, err
 	}
-	return Paths{Config: d}, nil
+	return Paths{Config: d, Managed: ManagedDir(runtime.GOOS)}, nil
 }
 
 // UserSettings is <config>/settings.json.
@@ -84,14 +102,22 @@ func GitRoot(cwd string) string {
 }
 
 // SettingsPaths lists the settings files that apply for cwd, lowest priority
-// first: the user settings, the cwd's project file and local file, and, when
-// the git root differs from cwd, the root's project file and local file (since
-// Claude Code 2.1.211 the local file lives at the repository root; the root's
-// value wins).
+// first: the user settings, the cwd's project file and local file, the local
+// file at the repository root when it differs from cwd (since Claude Code
+// 2.1.211; the root's value wins), and the administrator's managed settings
+// (managed-settings.json, then the managed-settings.d/*.json drop-ins in
+// name order), which win over everything. The project file is read from cwd
+// only, never from the repository root.
 func (p Paths) SettingsPaths(cwd string) []string {
 	out := []string{p.UserSettings(), ProjectSettings(cwd), LocalSettings(cwd)}
 	if root := GitRoot(cwd); root != "" && root != cwd {
-		out = append(out, ProjectSettings(root), LocalSettings(root))
+		out = append(out, LocalSettings(root))
+	}
+	if p.Managed != "" {
+		out = append(out, filepath.Join(p.Managed, "managed-settings.json"))
+		drops, _ := filepath.Glob(filepath.Join(p.Managed, "managed-settings.d", "*.json"))
+		sort.Strings(drops)
+		out = append(out, drops...)
 	}
 	return out
 }
