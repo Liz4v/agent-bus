@@ -83,10 +83,13 @@ Claude Code's sandbox runtime sets `SANDBOX_RUNTIME=1` and
 `doctor` reported FAIL live with "check the broker's address and that it is
 running" for a connect the sandbox refused, and checked the wake directory
 (and would base the `allowUnixSockets` advice) on `/tmp/claude`. With
-`SANDBOX_RUNTIME=1` the live, wake and sandbox rows are now WARNs that say to
-run `doctor` in a terminal (unless `XDG_RUNTIME_DIR` gives the wake
-directory). Three tests fail before and pass after; on the runner `doctor`
-under srt now ends with 0 failures. The wait command itself is not affected:
+`SANDBOX_RUNTIME=1` the live and wake rows are now WARNs that say to run
+`doctor` in a terminal (unless `XDG_RUNTIME_DIR` gives the wake directory).
+Three tests fail before and pass after; on the runner `doctor` under srt now
+ends with 0 failures. After review (PR #5) the sandbox row keeps its verdict
+inside the sandbox: `excludedCommands` and `allowAllUnixSockets` are
+settings-only, and only the `allowUnixSockets` judgement and fix, which
+depend on the wake directory, say to run `doctor` in a terminal. The wait command itself is not affected:
 `wake_command` passes the socket path.
 
 ### Nits (not fixed)

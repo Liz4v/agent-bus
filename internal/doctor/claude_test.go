@@ -429,11 +429,22 @@ func TestClaudeSandbox(t *testing.T) {
 		t.Errorf("allowed: %s", l)
 	}
 
-	// run from inside the sandbox, its TMPDIR is not the shim's: no verdict
+	// run from inside the sandbox, its TMPDIR is not the shim's, but the
+	// settings-only allowances are still judged
 	f.vars["SANDBOX_RUNTIME"] = "1"
 	_, out = f.run("", "")
-	if l := line(t, out, "WARN", "sandbox"); !strings.Contains(l, "cannot see") || !strings.Contains(out, "in a terminal") {
-		t.Errorf("inside the sandbox: %s", l)
+	if l := line(t, out, "OK  ", "sandbox"); !strings.Contains(l, "excludedCommands") {
+		t.Errorf("excludedCommands inside the sandbox: %s", l)
+	}
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true,"network":{"allowAllUnixSockets":true}}`), 0o600)
+	_, out = f.run("", "")
+	if l := line(t, out, "OK  ", "sandbox"); !strings.Contains(l, "allowAllUnixSockets") {
+		t.Errorf("allowAllUnixSockets inside the sandbox: %s", l)
+	}
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true}`), 0o600)
+	_, out = f.run("", "")
+	if l := line(t, out, "WARN", "sandbox"); !strings.Contains(l, "blocks") || !strings.Contains(out, "excludedCommands") {
+		t.Errorf("blocked inside the sandbox: %s\n%s", l, out)
 	}
 	f.vars["SANDBOX_RUNTIME"] = ""
 
@@ -441,6 +452,48 @@ func TestClaudeSandbox(t *testing.T) {
 	_, out = f.run("", "")
 	if strings.Contains(out, "sandbox:") {
 		t.Errorf("sandbox row on Windows:\n%s", out)
+	}
+}
+
+// TestClaudeSandboxDarwinInsideTheSandbox: on macOS only the allowUnixSockets
+// judgement and fix depend on the wake directory, which the sandbox hides.
+func TestClaudeSandboxDarwinInsideTheSandbox(t *testing.T) {
+	url := "https://one.example:7700"
+	f := newFx(t)
+	f.env.GOOS = "darwin"
+	f.broker(url, true, true)
+	f.configureClaude(url)
+	f.env.TempDir = "/tmp/claude"
+	f.vars["SANDBOX_RUNTIME"] = "1"
+
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true}`), 0o600)
+	_, out := f.run("", "")
+	l := line(t, out, "WARN", "sandbox")
+	if !strings.Contains(l, "blocks") || strings.Contains(l, "unless") {
+		t.Errorf("blocked: %s", l)
+	}
+	fixLine := ""
+	for _, ln := range strings.Split(out, "\n") {
+		if strings.Contains(ln, "allowUnixSockets") {
+			fixLine = ln
+		}
+	}
+	if strings.Contains(fixLine, "/tmp/claude") || !strings.Contains(fixLine, "<the shim's wake directory>") || !strings.Contains(fixLine, "in a terminal for the path") {
+		t.Errorf("allowUnixSockets fix names the sandbox's TMPDIR:\n%s", out)
+	}
+
+	// an entry that covers the guessed directory proves nothing
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true,"network":{"allowUnixSockets":["/tmp"]}}`), 0o600)
+	_, out = f.run("", "")
+	if l := line(t, out, "WARN", "sandbox"); !strings.Contains(l, "can't be seen") || !strings.Contains(out, "in a terminal") {
+		t.Errorf("allowUnixSockets covering the guess: %s", l)
+	}
+
+	// an entry that misses the guessed directory may still cover the shim's
+	writeFile(t, f.env.Claude.UserSettings(), mustSettings(t, f, `"sandbox":{"enabled":true,"network":{"allowUnixSockets":["/elsewhere"]}}`), 0o600)
+	_, out = f.run("", "")
+	if l := line(t, out, "WARN", "sandbox"); !strings.Contains(l, "blocks") || !strings.Contains(l, "unless one of the allowUnixSockets entries") {
+		t.Errorf("allowUnixSockets missing the guess: %s", l)
 	}
 }
 
