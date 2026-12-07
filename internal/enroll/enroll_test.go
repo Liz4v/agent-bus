@@ -89,6 +89,40 @@ func (f *fixture) claimCode() string {
 	return code
 }
 
+// TestIsTTYReaderRejectsNonTerminals: /dev/null is a character device but no
+// terminal, and it is the stdin of Claude Code's Bash tool. Accepting it let
+// an agent run the invite's register command (and admin) with no terminal.
+func TestIsTTYReaderRejectsNonTerminals(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	if IsTTYReader(null) {
+		t.Errorf("IsTTYReader(%s) = true, want false", os.DevNull)
+	}
+	file, err := os.Create(filepath.Join(t.TempDir(), "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if IsTTYReader(file) {
+		t.Error("IsTTYReader(regular file) = true, want false")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if IsTTYReader(r) {
+		t.Error("IsTTYReader(pipe) = true, want false")
+	}
+	if IsTTYReader(strings.NewReader("yes\n")) {
+		t.Error("IsTTYReader(non-file reader) = true, want false")
+	}
+}
+
 func TestNonTTYRefusals(t *testing.T) {
 	f := newFixture(t)
 	e := f.env(false, "yes\nyes\n")

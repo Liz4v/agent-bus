@@ -346,11 +346,11 @@ func (e *Env) checkSkills(st *state, cs *claudeState) []Check {
 				Fix: "if it is out of date, move it away and run agent-bus install-skills"})
 		default:
 			switch {
+			case cs.pluginActive: // the plugin carries both skills, the hostmaster's too
+				out = append(out, Check{Area: area, Level: OK, Msg: "not installed as a user skill; the plugin carries it"})
 			case n == skills.Hostmaster:
 				out = append(out, Check{Area: area, Level: Warn, Msg: "this account is the hostmaster, but the hostmaster skill is not installed",
 					Fix: "agent-bus install-skills --hostmaster"})
-			case cs.pluginActive:
-				out = append(out, Check{Area: area, Level: OK, Msg: "not installed as a user skill; the plugin carries it"})
 			default:
 				out = append(out, Check{Area: area, Level: Warn, Msg: "not installed, so a session doesn't know the agent-bus workflow",
 					Fix: "agent-bus install-skills (or agent-bus setup)"})
@@ -379,7 +379,15 @@ func (e *Env) checkSandbox() []Check {
 		alt = append(alt, claudecfg.ShellQuote(raw)+" wait --socket *")
 	}
 	sb := claudecfg.Sandbox(e.Claude.SettingsPaths(e.Cwd), e.GOOS, wakeDir, pattern, alt...)
+	// Inside the sandbox its own TMPDIR stands in for the shim's, so the wake
+	// directory here is a guess: only the allowUnixSockets judgement and fix
+	// depend on it. excludedCommands and allowAllUnixSockets are settings-only.
+	blind := e.inSandbox() && e.RuntimeDir == ""
 	switch {
+	case blind && sb.AllowedBy == "allowUnixSockets":
+		return []Check{{Area: "sandbox", Level: Warn,
+			Msg: "the Bash sandbox is on, and whether an allowUnixSockets entry covers the shim's wake directory can't be seen from inside the Bash sandbox (its TMPDIR is not the shim's)",
+			Fix: "run agent-bus doctor in a terminal for this row"}}
 	case sb.Skipped:
 		return nil
 	case !sb.Enabled:
@@ -388,7 +396,18 @@ func (e *Env) checkSandbox() []Check {
 		return []Check{{Area: "sandbox", Level: OK, Msg: "the Bash sandbox is on, and " + sb.AllowedBy + " lets agent-bus wait through"}}
 	}
 	fixes := append([]string(nil), sb.Fixes...)
-	if e.getenv("CLAUDECODE") != "" && e.RuntimeDir == "" && e.GOOS == "darwin" {
+	verdict := sb.Verdict
+	switch {
+	case blind && e.GOOS == "darwin":
+		if len(sb.UnixSockets) > 0 {
+			verdict += ", unless one of the allowUnixSockets entries covers the shim's wake directory, which can't be seen from inside the Bash sandbox"
+		}
+		for i, f := range fixes {
+			if strings.Contains(f, "allowUnixSockets") {
+				fixes[i] = `"sandbox": {"network": {"allowUnixSockets": [<the shim's wake directory>]}} (this process runs in the Bash sandbox, whose TMPDIR is not the shim's: run agent-bus doctor in a terminal for the path)`
+			}
+		}
+	case e.getenv("CLAUDECODE") != "" && e.RuntimeDir == "" && e.GOOS == "darwin":
 		for i, f := range fixes {
 			if strings.Contains(f, "allowUnixSockets") {
 				fixes[i] += " (this process's TMPDIR may differ from the shim's: run agent-bus doctor in a terminal to be sure)"
@@ -400,5 +419,5 @@ func (e *Env) checkSandbox() []Check {
 		fix += fmt.Sprintf("\n%d. %s", i+1, f)
 	}
 	fix += "\n" + sb.Note
-	return []Check{{Area: "sandbox", Level: Warn, Msg: sb.Verdict, Fix: fix}}
+	return []Check{{Area: "sandbox", Level: Warn, Msg: verdict, Fix: fix}}
 }

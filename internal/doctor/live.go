@@ -58,6 +58,11 @@ func (e *Env) checkLive(ctx context.Context, st *state) []Check {
 	return out
 }
 
+// inSandbox reports whether this process runs inside Claude Code's Bash
+// sandbox: its runtime (@anthropic-ai/sandbox-runtime) sets SANDBOX_RUNTIME=1
+// in every sandboxed command, together with its own TMPDIR.
+func (e *Env) inSandbox() bool { return e.getenv("SANDBOX_RUNTIME") == "1" }
+
 func (e *Env) versionCheck(brokerVersion string) Check {
 	mine := e.version()
 	switch {
@@ -91,6 +96,10 @@ func (e *Env) liveFailure(st *state, err error) Check {
 	case errors.As(err, &api):
 		return Check{Area: "live", Level: Fail, Msg: err.Error()}
 	}
+	if e.inSandbox() {
+		return Check{Area: "live", Level: Warn, Msg: "cannot reach the broker from inside the Bash sandbox: " + err.Error(),
+			Fix: "this process runs in Claude Code's Bash sandbox (SANDBOX_RUNTIME=1), which keeps it off the network; the shim runs outside it. Run agent-bus doctor in a terminal for this row"}
+	}
 	fix := "check the broker's address and that it is running"
 	if e.getenv("CLAUDECODE") != "" {
 		fix += "; CLAUDECODE is set, so this may be Claude Code's Bash sandbox blocking the network: run agent-bus doctor in a terminal to be sure"
@@ -101,8 +110,15 @@ func (e *Env) liveFailure(st *state, err error) Check {
 // checkWake judges the wake socket directory without creating it. Under
 // Claude Code's Bash tool with $TMPDIR as the source of the directory, a
 // FAIL is only a WARN: the shim may see another $TMPDIR than this process.
+// Inside the Bash sandbox it does: the sandbox sets its own TMPDIR
+// (/tmp/claude), and the shim runs outside it, so the row says only that.
 func (e *Env) checkWake() []Check {
 	opt := shim.WakeOptions{RuntimeDir: e.RuntimeDir, TempDir: e.TempDir, UID: e.UID}
+	if e.inSandbox() && e.RuntimeDir == "" {
+		return []Check{{Area: "wake", Level: Warn,
+			Msg: fmt.Sprintf("this process runs in Claude Code's Bash sandbox, whose TMPDIR (%s) is not the shim's, so the wake directory cannot be checked from here", e.TempDir),
+			Fix: "run agent-bus doctor in a terminal for this row"}}
+	}
 	dir, err := shim.CheckWakeDir(opt)
 	if err == nil {
 		return []Check{{Area: "wake", Level: OK, Msg: dir + " would be usable for the wake socket"}}
