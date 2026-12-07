@@ -464,6 +464,14 @@ func TestForced401NoticeAndEmptyPeers(t *testing.T) {
 	tb, _, b := linked(t)
 	tb.kill(b.sess.Token())
 	b.eventually(func(s Snapshot) bool { return !s.Running })
+	// the drop halts the mirror before it appends the notice: wait for both
+	deadline := time.Now().Add(5 * time.Second)
+	for b.sess.PeekNotice() == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("no notice after the drop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	text := b.mustOK("read", nil)
 	if !strings.Contains(text, "expired") {
 		t.Fatalf("first result after the drop: %q", text)
