@@ -95,10 +95,10 @@ depend on the wake directory, say to run `doctor` in a terminal. The wait comman
 ### Nits (not fixed)
 
 - N1: `pin --fingerprint` with a mismatch says "but the invite says", also
-  when the fingerprint was typed by hand rather than taken from an invite.
+  when the fingerprint was typed by hand rather than taken from an invite. Issue #24.
 - N2: with `claude` not on `PATH`, `setup`'s plan still says "add" for the
   MCP server; only the result says the CLI was missing (the manual command is
-  printed, so nothing is lost).
+  printed, so nothing is lost). Issue #25.
 
 ## Human-only steps
 
