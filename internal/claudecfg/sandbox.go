@@ -26,6 +26,9 @@ type SandboxState struct {
 	Verdict string
 	Fixes   []string
 	Note    string
+	// UnixSockets is the merged allowUnixSockets list, for a caller that
+	// cannot trust wakeDir (doctor inside the sandbox).
+	UnixSockets []string
 }
 
 type sandboxSettings struct {
@@ -71,7 +74,7 @@ func Sandbox(settingsPaths []string, goos, wakeDir, waitPattern string, altPatte
 		sockets = append(sockets, s.Sandbox.Network.AllowUnixSockets...)
 		excluded = append(excluded, s.Sandbox.ExcludedCommands...)
 	}
-	st := SandboxState{Enabled: enabled}
+	st := SandboxState{Enabled: enabled, UnixSockets: sockets}
 	if !enabled {
 		return st
 	}

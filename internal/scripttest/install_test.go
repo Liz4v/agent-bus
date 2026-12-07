@@ -291,6 +291,10 @@ func TestPlatformMapping(t *testing.T) {
 		if strings.HasPrefix(c.asset, "agent-bus-darwin") != strings.Contains(out, "Dock") {
 			t.Errorf("%s: the macOS note should appear on macOS only:\n%s", c.name, out)
 		}
+		// zsh, the macOS default shell, does not read ~/.profile.
+		if strings.HasPrefix(c.asset, "agent-bus-darwin") != strings.Contains(out, "~/.zprofile") {
+			t.Errorf("%s: the PATH advice should name ~/.zprofile on macOS only:\n%s", c.name, out)
+		}
 	}
 }
 

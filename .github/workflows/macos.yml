@@ -1,0 +1,105 @@
+name: macos
+
+# Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md),
+# started by hand only (workflow_dispatch). A run does the automated checks
+# (unless checks=false), then joins the tailnet whose auth key is in the
+# TS_AUTHKEY secret and opens an SSH session restricted to
+# .github/macos/authorized_keys (see .github/macos/session.sh). Without the
+# secret (as in a repository that has not set it) or with session=false the
+# session is skipped.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner image
+        type: choice
+        options: [macos-latest, macos-15, macos-14, macos-15-intel]
+        default: macos-latest
+      checks:
+        description: run gofmt, vet and the tests before the session
+        type: boolean
+        default: true
+      session:
+        description: open an SSH session over Tailscale after the checks
+        type: boolean
+        default: true
+      idle_minutes:
+        description: end the session after this many minutes with no client
+        type: string
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 240
+    env:
+      HAS_TS_AUTHKEY: ${{ secrets.TS_AUTHKEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build version needs git history
+      - uses: jdx/mise-action@v5
+      - name: environment
+        run: |
+          ifconfig | grep -E '^[a-z]|inet ' ; netstat -rn -f inet | head -15; scutil --dns | grep nameserver | sort -u
+          sw_vers; uname -a; sysctl -n machdep.cpu.brand_string
+          echo "TMPDIR=$TMPDIR (${#TMPDIR} chars)"; id
+          diskutil info / | grep -E 'Personality|File System' || true
+          spctl --status || true
+          go version; just --version
+      - name: gofmt
+        if: inputs.checks
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet
+        if: inputs.checks
+        run: go vet ./... && GOOS=windows go vet ./...
+      - name: test
+        if: inputs.checks
+        run: just test
+      - name: build
+        run: just build && dist/agent-bus version && file dist/agent-bus && codesign -dv dist/agent-bus
+      # !cancelled(): open the session even when a check above failed.
+      - name: decide on a session
+        id: want
+        if: "!cancelled()"
+        env:
+          WANT: ${{ inputs.session }}
+        run: |
+          if [ "$WANT" != true ]; then echo "session not requested"; echo "open=false" >>"$GITHUB_OUTPUT"
+          elif [ "$HAS_TS_AUTHKEY" != true ]; then echo "::notice::no TS_AUTHKEY secret in this repository: no session"; echo "open=false" >>"$GITHUB_OUTPUT"
+          else echo "open=true" >>"$GITHUB_OUTPUT"; fi
+      - name: join the tailnet
+        if: "!cancelled() && steps.want.outputs.open == 'true'"
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: agent-bus-macos-${{ github.run_id }}
+          # Userspace networking: no utun interface, routes or DNS on the
+          # runner. With a kernel interface the runner lost its network a few
+          # minutes after joining, twice. Incoming tailnet connections are
+          # still delivered to local listeners (sshd).
+          tailscaled-args: --tun=userspace-networking
+          args: --accept-dns=false
+      - name: open SSH session
+        id: session
+        if: "!cancelled() && steps.want.outputs.open == 'true'"
+        env:
+          SESSION_FILE: ${{ runner.temp }}/ssh-session.txt
+        run: .github/macos/session.sh start
+      # Artifacts can be fetched while the run is still going, unlike job logs.
+      - name: publish session address
+        if: "!cancelled() && steps.session.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-session
+          path: ${{ runner.temp }}/ssh-session.txt
+          retention-days: 1
+      - name: keep the session open
+        if: "!cancelled() && steps.session.outcome == 'success'"
+        env:
+          IDLE_MINUTES: ${{ inputs.idle_minutes }}
+          SESSION_FILE: ${{ runner.temp }}/ssh-session.txt
+        run: .github/macos/session.sh watch

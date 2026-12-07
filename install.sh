@@ -148,7 +148,13 @@ case ":${PATH:-}:" in
 *":$dir:"*) ;;
 *)
 	say ""
-	say "$dir is not on your PATH. Add it, for example in ~/.profile or your shell's rc file:"
+	if [ "$os" = darwin ]; then
+		# zsh, the macOS default shell, does not read ~/.profile
+		rc="~/.zprofile (zsh, the macOS default shell)"
+	else
+		rc="~/.profile"
+	fi
+	say "$dir is not on your PATH. Add it, for example in $rc or your shell's rc file:"
 	say "  export PATH=\"$dir:\$PATH\""
 	;;
 esac

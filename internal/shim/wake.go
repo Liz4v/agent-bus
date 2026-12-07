@@ -60,7 +60,7 @@ type Wake struct {
 }
 
 // MaxSocketPath is the longest wake-socket path the shim accepts (a Unix
-// socket path is limited to about 108 bytes).
+// socket path is limited to 104 bytes on macOS and 108 on Linux).
 const MaxSocketPath = 100
 
 // SocketNameLen is the length of a default socket's file name: 16 hex digits
@@ -185,7 +185,7 @@ func StartWake(m *Mirror, sess *Session, opt WakeOptions) (*Wake, error) {
 	}
 	w.sock = filepath.Join(w.dir, hex.EncodeToString(rnd[:])+".sock")
 	if len(w.sock) > MaxSocketPath {
-		return nil, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit about 108 bytes); set a shorter TMPDIR or XDG_RUNTIME_DIR", w.sock)
+		return nil, fmt.Errorf("wake socket path %q is too long for a Unix socket (limit 100 bytes, under macOS's 104 and Linux's 108); set a shorter TMPDIR or XDG_RUNTIME_DIR", w.sock)
 	}
 	ln, err := net.Listen("unix", w.sock)
 	if err != nil {

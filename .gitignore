@@ -1,2 +1,5 @@
 /dist
 *.db
+
+# Python bytecode (the macOS test driver)
+__pycache__/
