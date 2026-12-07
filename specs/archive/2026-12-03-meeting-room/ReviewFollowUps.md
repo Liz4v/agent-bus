@@ -1,6 +1,6 @@
 # Team-readiness review follow-ups: decisions
 
-Status: draft. The review (`specs/2026-11-30-team-readiness/Review.md`, in the PR) proposed 14 items, W1 to W5 and P1 to P9. This file records what we decided for each, in light of the meeting-room design in `Scenario.md`.
+Status: draft. The review (`specs/archive/2026-11-30-team-readiness/Review.md`, in the PR) proposed 14 items, W1 to W5 and P1 to P9. This file records what we decided for each, in light of the meeting-room design in `Scenario.md`.
 
 ## Closed without work
 

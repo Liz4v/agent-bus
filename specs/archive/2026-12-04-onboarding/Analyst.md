@@ -6,7 +6,7 @@
 
 **Scope classification:** Large. The change spans the broker (register rules, limits), the client CLI (a new `admin` command group, `invite`, and `--fingerprint` on `register` and `pin`), and the docs and skills. It adds no new architectural pattern.
 
-Source: items P3 and P4 of the team-readiness review (`specs/2026-11-30-team-readiness/Review.md`). Their decisions are in `specs/archive/2026-12-03-meeting-room/ReviewFollowUps.md`.
+Source: items P3 and P4 of the team-readiness review (`specs/archive/2026-11-30-team-readiness/Review.md`). Their decisions are in `specs/archive/2026-12-03-meeting-room/ReviewFollowUps.md`.
 
 Getting a team onto a broker before a working session is the main obstacle today:
 
