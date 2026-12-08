@@ -14,7 +14,7 @@
 
 It edits files Claude Code owns (`~/.claude/settings.json`, the user's MCP config, `~/.claude/skills/`). It depends on two outside behaviours this repo doesn't control: Claude Code's plugin format and the Bash sandbox's socket rules.
 
-Source: item P9 of the team-readiness review (`specs/2026-11-30-team-readiness/Review.md`). The decision to do it is in `specs/archive/2026-12-03-meeting-room/ReviewFollowUps.md`. This spec builds on onboarding (P3 and P4, PR #3): `invite`, `admin`, `register --fingerprint`/`--invite`.
+Source: item P9 of the team-readiness review (`specs/archive/2026-11-30-team-readiness/Review.md`). The decision to do it is in `specs/archive/2026-12-03-meeting-room/ReviewFollowUps.md`. This spec builds on onboarding (P3 and P4, PR #3): `invite`, `admin`, `register --fingerprint`/`--invite`.
 
 Today a newcomer needs about 12 manual steps, with three traps:
 

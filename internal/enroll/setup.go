@@ -356,11 +356,14 @@ func sameServer(a, b claudecfg.Server) bool {
 func (e *Env) printPlan(p *setupPlan) (changes bool) {
 	e.printf("\nsetup for the broker %s:\n", p.url)
 	switch {
+	case p.mcpCurrent:
+		e.printf("  MCP server:  already up to date\n")
+	case !p.claudeOK:
+		e.printf("  MCP server:  claude was not found; setup will print what to run manually\n")
+		changes = true
 	case p.old == nil:
 		e.printf("  MCP server:  add %q at user scope: %s shim --broker %s\n", mcpName, p.exe, p.url)
 		changes = true
-	case p.mcpCurrent:
-		e.printf("  MCP server:  already up to date\n")
 	default:
 		e.printf("  MCP server:  replace the user-scope %q (it runs %s) with %s shim --broker %s\n", mcpName, p.old.Server.Command, p.exe, p.url)
 		changes = true

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Open an SSH session on a GitHub-hosted macOS runner for the manual test plan
-# (specs/2026-12-05-macos/TestPlan.md) and keep the job alive while someone is
+# (specs/archive/2026-12-05-macos/TestPlan.md) and keep the job alive while someone is
 # connected. The runner has joined a tailnet already (tailscale/github-action);
 # this script runs a private sshd on the tailnet address.
 #

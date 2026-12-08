@@ -1,6 +1,6 @@
 name: macos
 
-# Manual test runs on a real macOS machine (specs/2026-12-05-macos/TestPlan.md),
+# Manual test runs on a real macOS machine (specs/archive/2026-12-05-macos/TestPlan.md),
 # started by hand only (workflow_dispatch). A run does the automated checks
 # (unless checks=false), then joins the tailnet whose auth key is in the
 # TS_AUTHKEY secret and opens an SSH session restricted to
