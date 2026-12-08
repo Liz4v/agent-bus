@@ -79,11 +79,20 @@ func TestMissing(t *testing.T) {
 	}
 }
 
-func TestFeaturesListsRoomsAndInvites(t *testing.T) {
-	if !reflect.DeepEqual(Features, []string{FeatureRooms, FeatureInvites}) {
+func TestFeaturesListsRoomsInvitesAndNameTakeover(t *testing.T) {
+	if !reflect.DeepEqual(Features, []string{FeatureRooms, FeatureInvites, FeatureNameTakeover}) {
 		t.Fatalf("Features = %v", Features)
 	}
 	if !ValidFeatures(Features) {
 		t.Fatal("Features not valid")
+	}
+}
+
+func TestNameTakeoverFeature(t *testing.T) {
+	if !featurePattern.MatchString(FeatureNameTakeover) || FeatureNameTakeover != "name_takeover" {
+		t.Fatalf("bad feature name %q", FeatureNameTakeover)
+	}
+	if len(BrokerRequires) != 0 || len(ClientRequires) != 0 {
+		t.Fatal("requirement lists must stay empty")
 	}
 }

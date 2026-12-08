@@ -104,3 +104,26 @@ func TestRegisterRequestOmitsEmptyInvite(t *testing.T) {
 		t.Fatalf("round trip: %v %+v", err, back)
 	}
 }
+
+func TestClaimNameWireShape(t *testing.T) {
+	b, _ := json.Marshal(ClaimNameRequest{Name: "bob"})
+	if string(b) != `{"name":"bob"}` {
+		t.Fatalf("plain request = %s", b)
+	}
+	b, _ = json.Marshal(ClaimNameResponse{Name: "bob"})
+	if string(b) != `{"name":"bob"}` {
+		t.Fatalf("plain response = %s", b)
+	}
+	b, _ = json.Marshal(ClaimNameRequest{Name: "bob", Takeover: true})
+	if string(b) != `{"name":"bob","takeover":true}` {
+		t.Fatalf("takeover request = %s", b)
+	}
+	b, _ = json.Marshal(ClaimNameResponse{Name: "bob", TakenOver: true, Unread: 3})
+	if string(b) != `{"name":"bob","taken_over":true,"unread":3}` {
+		t.Fatalf("takeover response = %s", b)
+	}
+	b, _ = json.Marshal(RoomView{Room: "r"})
+	if strings.Contains(string(b), "took_") {
+		t.Fatalf("room view = %s", b)
+	}
+}

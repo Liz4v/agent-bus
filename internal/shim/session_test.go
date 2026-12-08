@@ -518,7 +518,8 @@ func TestSessionReplaced401GivesReplacedNoticeNamingTheRoomWithoutAccountCheck(t
 	}
 	eventuallyDropped(t, sess)
 	n := sess.TakeNotice()
-	if !strings.Contains(n, "took over this session's seat") || !strings.Contains(n, "room standup") || !strings.Contains(n, "Do not call room_join again unless the user asks") {
+	if !strings.Contains(n, "took over this session's name or room seat (room standup)") ||
+		!strings.Contains(n, "unless the user asks") || !strings.Contains(n, "claim_name") || !strings.Contains(n, "room_join") {
 		t.Fatalf("notice: %q", n)
 	}
 	if strings.Contains(n, "expired while this host was disconnected") {
@@ -627,5 +628,43 @@ func TestAccountRemovedDropOfASeatedSessionNamesTheRoom(t *testing.T) {
 	n := sess.TakeNotice()
 	if !strings.Contains(n, "removed by the hostmaster") || !strings.Contains(n, "Your seat in room standup was released") {
 		t.Fatalf("notice: %q", n)
+	}
+}
+
+func TestReplacedNoticeWithoutAKnownRoomLeavesOutTheParenthesis(t *testing.T) {
+	n := replacedNotice("")
+	if !strings.Contains(n, "took over this session's name or room seat, so") || strings.Contains(n, "(room") {
+		t.Fatalf("notice: %q", n)
+	}
+}
+
+func TestReplacedDropSaysUnreadRowsAreNoLongerHereAccountGoneStillSaysDiscarded(t *testing.T) {
+	report := func() DropReport {
+		return DropReport{HadState: true, Name: "alice", UnreadCount: 2, UnreadLabels: []string{"bob"}}
+	}
+	tb := newTestBroker(t)
+	s := NewSession(tb.c)
+	s.SetCallbacks(nil, report, nil)
+	tok, _ := s.Ensure(bg)
+	if !s.DropAfter401(bg, tok, &client.APIError{Status: 401, Code: protocol.CodeSessionReplaced}) {
+		t.Fatal("drop did not happen")
+	}
+	n := s.TakeNotice()
+	if !strings.Contains(n, "2 unread message(s)/event(s) from bob are no longer in this session") || strings.Contains(n, "discarded") {
+		t.Fatalf("replaced notice: %q", n)
+	}
+
+	s2 := NewSession(tb.newClient(tb.user("victim")))
+	s2.SetCallbacks(nil, report, nil)
+	tok2, _ := s2.Ensure(bg)
+	if _, _, err := tb.store.Remove(bg, "victim"); err != nil {
+		t.Fatal(err)
+	}
+	if !s2.DropAfter401(bg, tok2, &client.APIError{Status: 401, Code: protocol.CodeUnauthorized}) {
+		t.Fatal("drop did not happen")
+	}
+	n = s2.TakeNotice()
+	if !strings.Contains(n, "removed by the hostmaster") || !strings.Contains(n, "were discarded") || strings.Contains(n, "no longer in this session") {
+		t.Fatalf("account-gone notice: %q", n)
 	}
 }

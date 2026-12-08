@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Liz4v/agent-bus/internal/protocol"
 )
@@ -49,13 +50,139 @@ func isUnique(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
+// ClaimOptions is a claim request. Seen reports when the tracker last saw a
+// session; nil means "trust the disconnected_at column".
+type ClaimOptions struct {
+	Name     string
+	Takeover bool
+	Seen     func(int64) time.Time
+}
+
+// ClaimResult is the outcome of TakeName. Replaced is the ID of the session a
+// takeover ended (0 if none).
+type ClaimResult struct {
+	Name      string
+	TakenOver bool
+	Unread    int
+	Replaced  int64
+	// KeptRooms are the rooms kept open for the caller after a takeover
+	// (see Tx.holdRoom), by name.
+	KeptRooms []string
+}
+
 // ClaimName gives the session a broker-wide unique name (N8). It returns the
 // name the session holds afterwards. Claiming the name already held (in any
 // case) is a no-op that returns the held spelling.
 func (s *Store) ClaimName(ctx context.Context, session int64, name string) (string, error) {
-	var held, account string
+	res, err := s.TakeName(ctx, session, ClaimOptions{Name: name})
+	return res.Name, err
+}
+
+// takeOverName moves the name-related state of the session old to the session
+// new, which holds no name: the unread 1-to-1 rows (with new ids, so they sit
+// above the new session's sync cursor), the partnerships and the departure
+// records, then the name itself. It returns the number of rows moved. The
+// caller ends the old session afterwards; because the old session no longer
+// holds a name by then, its partners are not told peer_left.
+func (tx *Tx) takeOverName(old, new int64, name, key string) (int, error) {
+	ctx := tx.ctx
+	var disc sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT disconnected_at FROM sessions WHERE id = ?", old).Scan(&disc); err != nil {
+		return 0, err
+	}
+	account, err := tx.sessionAccount(new)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO inbox(session_id, from_name, from_account, kind, text, at, first_contact, room_meta)
+SELECT ?, from_name, from_account, kind, text, at, first_contact, NULL FROM inbox
+WHERE session_id = ? AND room_meta IS NULL ORDER BY id`, new, old)
+	if err != nil {
+		return 0, err
+	}
+	moved, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM inbox WHERE session_id = ? AND room_meta IS NULL", old); err != nil {
+		return 0, err
+	}
+	// A room kept open for old (see holdRoom) is kept for new from now on.
+	if _, err := tx.ExecContext(ctx, "UPDATE rooms SET held_for = ? WHERE held_for = ?", new, old); err != nil {
+		return 0, err
+	}
+	rows, err := tx.QueryContext(ctx,
+		"SELECT CASE WHEN lo = ? THEN hi ELSE lo END AS other FROM partners WHERE lo = ? OR hi = ? ORDER BY other", old, old, old)
+	if err != nil {
+		return 0, err
+	}
+	var others []int64
+	for rows.Next() {
+		var o int64
+		if err := rows.Scan(&o); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if o != new {
+			others = append(others, o)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, o := range others {
+		lo, hi := new, o
+		if hi < lo {
+			lo, hi = hi, lo
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO partners(lo, hi) VALUES(?,?)", lo, hi); err != nil {
+			return 0, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM partners WHERE lo = ? OR hi = ?", old, old); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO departed(session_id, name_key, kind)
+SELECT ?, name_key, kind FROM departed WHERE session_id = ?`, new, old); err != nil {
+		return 0, err
+	}
+	// The order matters: name_key is UNIQUE.
+	if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name = NULL, name_key = NULL WHERE id = ?", old); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name = ?, name_key = ? WHERE id = ?", name, key, new); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM departed WHERE name_key = ?", key); err != nil {
+		return 0, err
+	}
+	if disc.Valid {
+		for _, o := range others {
+			from, fromAccount := name, account
+			if err := tx.enqueue(o, &from, &fromAccount, protocol.KindPeerReconnected, "", false, nil); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := tx.bump(new); err != nil {
+		return 0, err
+	}
+	return int(moved), nil
+}
+
+// TakeName is ClaimName with the same-account takeover (see the Architect's
+// D3): a holder of another account always gives ErrNameTaken; a holder of the
+// caller's own account is taken over when it is disconnected or when
+// Takeover is set, and refused with errNameOwnSession otherwise.
+func (s *Store) TakeName(ctx context.Context, session int64, opt ClaimOptions) (ClaimResult, error) {
+	name := opt.Name
+	var out ClaimResult
+	var account string
 	changed := false
 	err := s.update(ctx, func(tx *Tx) error {
+		out = ClaimResult{}
+		changed = false
 		// 1. invalid, 2. reserved: both depend only on the request.
 		if !protocol.ValidName(name) {
 			return ErrBadName
@@ -71,24 +198,56 @@ func (s *Store) ClaimName(ctx context.Context, session int64, name string) (stri
 		}
 		if ok {
 			if curKey == key {
-				held = cur
+				out.Name = cur
 				return nil
 			}
 			return errNameHeld(cur)
 		}
-		// 4. another session holds the key.
-		var one int
-		err = tx.QueryRowContext(ctx, "SELECT 1 FROM sessions WHERE name_key = ?", key).Scan(&one)
-		if err == nil {
-			return ErrNameTaken
+		acct, acctName, err := tx.accountOf(session)
+		if err != nil {
+			return err
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		account = acctName
+		// 4. another session holds the key.
+		var holder, holderAcct int64
+		var disc sql.NullInt64
+		err = tx.QueryRowContext(ctx, "SELECT id, account_id, disconnected_at FROM sessions WHERE name_key = ?", key).Scan(&holder, &holderAcct, &disc)
+		switch {
+		case err == nil:
+			if holderAcct != acct {
+				return ErrNameTaken
+			}
+			disconnected := disc.Valid
+			if disconnected && opt.Seen != nil && opt.Seen(holder).After(time.Unix(disc.Int64, 0)) {
+				disconnected = false
+			}
+			if !disconnected && !opt.Takeover {
+				return errNameOwnSession
+			}
+			n, err := tx.takeOverName(holder, session, name, key)
+			if err != nil {
+				return err
+			}
+			if err := tx.markReplaced(holder, acct); err != nil {
+				return err
+			}
+			if err := tx.holdRoom(holder, session); err != nil {
+				return err
+			}
+			if err := tx.deleteSession(holder, reasonNameTaken); err != nil {
+				return err
+			}
+			kept, err := tx.keptRooms(session)
+			if err != nil {
+				return err
+			}
+			out = ClaimResult{Name: name, TakenOver: true, Unread: n, Replaced: holder, KeptRooms: kept}
+			changed = true
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		}
 		// 5. take it. The UNIQUE constraint is the backstop for a race.
-		if account, err = tx.sessionAccount(session); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET name = ?, name_key = ? WHERE id = ?", name, key, session); err != nil {
 			if isUnique(err) {
 				return ErrNameTaken
@@ -99,16 +258,21 @@ func (s *Store) ClaimName(ctx context.Context, session int64, name string) (stri
 		if _, err := tx.ExecContext(ctx, "DELETE FROM departed WHERE name_key = ?", key); err != nil {
 			return err
 		}
-		held, changed = name, true
+		out.Name, changed = name, true
 		return tx.bump(session)
 	})
 	if err != nil {
-		return "", err
+		return ClaimResult{}, err
 	}
 	if changed {
-		s.log.Info("name claimed", "session", session, "account", account, "name", held)
+		if out.TakenOver {
+			s.log.Info("name taken over", "name", out.Name, "account", account, "session", session,
+				"replaced", out.Replaced, "unread", out.Unread, "via", "claim")
+		} else {
+			s.log.Info("name claimed", "session", session, "account", account, "name", out.Name)
+		}
 	}
-	return held, nil
+	return out, nil
 }
 
 // ReleaseName frees the session's name (N4, N10). Partners are told, and the

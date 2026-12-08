@@ -16,7 +16,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The toolchain pinned in mise.toml, the same one used in development
       # (go.mod only states the minimum Go version).
       - uses: jdx/mise-action@v5

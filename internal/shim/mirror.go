@@ -182,14 +182,15 @@ func (m *Mirror) drop() DropReport {
 	m.haltLocked()
 	m.dropWaiter = append(m.dropWaiter, held...)
 	m.resetLocked()
-	m.notifyLocked()
 	return rep
 }
 
-// dropped is the session's onDropped hook: it releases the Refresh calls that
-// were waiting when the session was dropped, now that the notice is set.
+// dropped is the session's onDropped hook: now that the notice is set, it
+// signals the change (a WAIT reports the notice as its reason) and releases
+// the Refresh calls that were waiting when the session was dropped.
 func (m *Mirror) dropped() {
 	m.mu.Lock()
+	m.notifyLocked()
 	ws := m.dropWaiter
 	m.dropWaiter = nil
 	m.mu.Unlock()

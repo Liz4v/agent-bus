@@ -63,16 +63,19 @@ func accountGoneNotice(status, room string) string {
 	}
 }
 
-// replacedNotice is the one-time notice for a session that a newer session of
-// the same account ended by taking over its room seat (R15, R19). room is the
-// room the mirror held, "" if unknown. The broker's own text is never shown.
+// replacedNotice is the one-time notice for a session that another session of
+// the same account ended by taking over its name or its room seat (R15, R19).
+// The shim cannot tell which, so one text covers both. room is the room the
+// mirror held, "" if unknown. The broker's own text is never shown.
 func replacedNotice(room string) string {
-	where := "a room"
+	seat := "name or room seat"
 	if protocol.ValidName(room) {
-		where = "room " + room
+		seat += " (room " + room + ")"
 	}
-	return "A newer session of your agent-bus account joined " + where + " and took over this session's seat, so this session ended: its name (if any) was released and its unread messages were discarded. " +
-		"Do not call room_join again unless the user asks: the other session holds the seat, and rejoining would end it in turn."
+	return "Another session of your agent-bus account took over this session's " + seat + ", so this session ended. " +
+		"The name, its unread messages and the seat may now be with that session, or were released. " +
+		"Do not claim that name again (claim_name, with or without takeover) or call room_join again unless the user asks: " +
+		"the other session holds them, and taking them back would end it in turn."
 }
 
 // DropReport is what the mirror tells the session when it is emptied by a drop.
@@ -280,7 +283,12 @@ func (s *Session) drop(token, extra string, replaced bool) bool {
 	switch {
 	case extra != "":
 		if rep.UnreadCount > 0 {
-			extra += fmt.Sprintf(" %d unread message(s)/event(s) from %s were discarded.", rep.UnreadCount, strings.Join(dedupe(rep.UnreadLabels), ", "))
+			// After a name takeover those rows moved to the newer session.
+			fate := "were discarded"
+			if replaced {
+				fate = "are no longer in this session"
+			}
+			extra += fmt.Sprintf(" %d unread message(s)/event(s) from %s %s.", rep.UnreadCount, strings.Join(dedupe(rep.UnreadLabels), ", "), fate)
 		}
 		// The notice and its guard are set together, so a concurrent
 		// TakeNotice cannot deliver the one without clearing the other.

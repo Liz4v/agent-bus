@@ -47,10 +47,19 @@ var (
 	ErrPeerRemoved = newErr(http.StatusGone, protocol.CodePeerRemoved, "that peer's account was removed by the hostmaster; sends to it fail")
 	ErrEmpty       = newErr(http.StatusBadRequest, protocol.CodeEmpty, "message text is empty")
 
-	// ErrSessionReplaced is the 401 for a session a room-seat takeover ended (R19).
+	// ErrSessionReplaced is the 401 for a session a room-seat or name takeover
+	// ended (R19).
 	ErrSessionReplaced = newErr(http.StatusUnauthorized, protocol.CodeSessionReplaced,
-		"this session was replaced by a newer session of the same account")
+		"this session was replaced by another session of the same account")
 )
+
+// errNameOwnSession is the refusal to claim a name held by a still-connected
+// session of the caller's own account without asking for a takeover. The text
+// is for shims that do not know the code and show it unchanged.
+var errNameOwnSession = newErr(http.StatusConflict, protocol.CodeNameOwnSession,
+	"that name is held by another session of your own account that is still connected. "+
+		"A newer agent-bus can take it over (claim_name with takeover, after the user agrees), which ends that session; "+
+		"if that session has stopped, you can claim the name in a minute or two")
 
 // errNameHeld is the refusal to claim a second, different name.
 func errNameHeld(name string) *Error {
@@ -277,6 +286,17 @@ CREATE TABLE invites(
   expires_at INTEGER NOT NULL);
 `
 
+// schemaVersion is the PRAGMA user_version of a fully migrated database: the
+// number of the last migration below.
+const schemaVersion = 6
+
+// schemaV6 is migration 6 (reclaim a name): additive. held_for names the
+// session a room is kept open for after a name takeover ended its last member
+// (see Tx.holdRoom); NULL for every other room.
+const schemaV6 = `
+ALTER TABLE rooms ADD COLUMN held_for INTEGER NULL;
+`
+
 // OpenStore opens (and migrates) the database at path. now may be nil.
 func OpenStore(path string, notify *Notify, now Clock) (*Store, error) {
 	if now == nil {
@@ -319,7 +339,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	if v >= 5 {
+	if v >= schemaVersion {
 		return nil
 	}
 	if v < 2 {
@@ -337,10 +357,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migration 4: %w", err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, schemaV5); err != nil {
-		return fmt.Errorf("migration 5: %w", err)
+	if v < 5 {
+		if _, err := tx.ExecContext(ctx, schemaV5); err != nil {
+			return fmt.Errorf("migration 5: %w", err)
+		}
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 5"); err != nil {
+	if _, err := tx.ExecContext(ctx, schemaV6); err != nil {
+		return fmt.Errorf("migration 6: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return tx.Commit()
@@ -460,10 +485,11 @@ func (tx *Tx) enqueue(session int64, from, fromAccount *string, kind, text strin
 type removeReason int
 
 const (
-	reasonLeft     removeReason = iota // the session released its name or ended
-	reasonRemoved                      // the session's account was removed by the hostmaster
-	reasonLost                         // the session was reaped after the disconnect grace period
-	reasonReplaced                     // a newer session of the account took its room seat
+	reasonLeft      removeReason = iota // the session released its name or ended
+	reasonRemoved                       // the session's account was removed by the hostmaster
+	reasonLost                          // the session was reaped after the disconnect grace period
+	reasonReplaced                      // a newer session of the account took its room seat
+	reasonNameTaken                     // a newer session of the account took its name
 )
 
 // CreateSession registers a session owned by an active account and returns its
@@ -511,8 +537,8 @@ func (s *Store) SessionByToken(ctx context.Context, token string) (int64, error)
 	return id, err
 }
 
-// IsReplaced reports whether token belongs to a session that a room-seat
-// takeover ended less than protocol.ReplacedKeep ago.
+// IsReplaced reports whether token belongs to a session that a room-seat or
+// name takeover ended less than protocol.ReplacedKeep ago.
 func (s *Store) IsReplaced(ctx context.Context, token string) bool {
 	cutoff := s.now().Add(-protocol.ReplacedKeep).Unix()
 	var one int
@@ -528,10 +554,24 @@ func (s *Store) DeleteSelf(ctx context.Context, session int64) error {
 	})
 }
 
+// markReplaced records the token of a session a takeover is about to end, so
+// its next request answers session_replaced (R19), and prunes old records.
+func (tx *Tx) markReplaced(session, accountID int64) error {
+	var hash []byte
+	if err := tx.QueryRowContext(tx.ctx, "SELECT token_hash FROM sessions WHERE id = ?", session).Scan(&hash); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(tx.ctx, "INSERT OR REPLACE INTO replaced(token_hash, account_id, at) VALUES(?,?,?)", hash, accountID, tx.now); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(tx.ctx, "DELETE FROM replaced WHERE at <= ?", tx.now-int64(protocol.ReplacedKeep.Seconds()))
+	return err
+}
+
 func (tx *Tx) deleteSession(session int64, reason removeReason) error {
 	var why string
 	switch reason {
-	case reasonLeft:
+	case reasonLeft, reasonNameTaken:
 		why = protocol.LeaveEnded
 	case reasonLost:
 		why = protocol.LeaveLost
@@ -542,6 +582,9 @@ func (tx *Tx) deleteSession(session int64, reason removeReason) error {
 		if err := tx.leaveRoom(session, why); err != nil {
 			return err
 		}
+	}
+	if err := tx.closeHeldRooms(session); err != nil {
+		return err
 	}
 	if err := tx.depart(session, reason); err != nil {
 		return err

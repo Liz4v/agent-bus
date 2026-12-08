@@ -14,6 +14,8 @@ const (
 	// FeatureInvites covers credential-authenticated admin calls, invites and
 	// the registration rules that go with them.
 	FeatureInvites = "invites"
+	// FeatureNameTakeover covers the explicit takeover field of claim_name.
+	FeatureNameTakeover = "name_takeover"
 
 	MaxVersionLen = 64
 	MaxFeatures   = 32
@@ -21,7 +23,7 @@ const (
 
 // Features is what this build supports. One binary is both broker and shim,
 // so it is the same list on both sides.
-var Features = []string{FeatureRooms, FeatureInvites}
+var Features = []string{FeatureRooms, FeatureInvites, FeatureNameTakeover}
 
 // BrokerRequires lists what the broker requires of a client, ClientRequires
 // what a client requires of the broker. Both are empty today.

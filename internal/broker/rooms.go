@@ -263,6 +263,8 @@ func ctxArgs(c protocol.Context) []any {
 func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRoomRequest) (protocol.RoomView, int64, error) {
 	var view protocol.RoomView
 	var replacedID int64
+	var tookName string
+	var tookUnread int
 	err := s.update(ctx, func(tx *Tx) error {
 		// 1. request-only checks.
 		if !protocol.ValidName(req.Room) {
@@ -324,12 +326,20 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 		}
 		// 4. the account's seat is held by another session: takeover.
 		var held int64
+		tookName, tookUnread = "", 0
 		err = tx.QueryRowContext(ctx, "SELECT session_id FROM seats WHERE room_id = ? AND account_id = ?", roomID, acct).Scan(&held)
 		takeover := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		cargs := ctxArgs(req.Context)
+		// A session of the account a room is kept for sits down: it is an
+		// ordinary room again. Other accounts come and go without ending the
+		// hold, so a visitor who leaves last does not close it.
+		if _, err := tx.ExecContext(ctx, `UPDATE rooms SET held_for = NULL
+WHERE id = ? AND (SELECT account_id FROM sessions WHERE id = rooms.held_for) = ?`, roomID, acct); err != nil {
+			return err
+		}
 		if takeover {
 			args := append([]any{session, wake}, cargs...)
 			args = append(args, roomID, acct)
@@ -337,15 +347,22 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
   ctx_remote = ?, ctx_branch = ?, ctx_commit = ?, ctx_directory = ?, ctx_note = ? WHERE room_id = ? AND account_id = ?`, args...); err != nil {
 				return err
 			}
-			var hash []byte
-			if err := tx.QueryRowContext(ctx, "SELECT token_hash FROM sessions WHERE id = ?", held).Scan(&hash); err != nil {
+			if err := tx.markReplaced(held, acct); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO replaced(token_hash, account_id, at) VALUES(?,?,?)", hash, acct, tx.now); err != nil {
+			// A nameless new session inherits the old session's name, its
+			// unread 1-to-1 rows and its partners, so nobody sees peer_left.
+			if _, _, has, err := tx.sessionName(session); err != nil {
 				return err
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM replaced WHERE at <= ?", tx.now-int64(protocol.ReplacedKeep.Seconds())); err != nil {
-				return err
+			} else if !has {
+				if hn, hk, hok, err := tx.sessionName(held); err != nil {
+					return err
+				} else if hok {
+					if tookUnread, err = tx.takeOverName(held, session, hn, hk); err != nil {
+						return err
+					}
+					tookName = hn
+				}
 			}
 			if err := tx.deleteSession(held, reasonReplaced); err != nil {
 				return err
@@ -387,6 +404,7 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			return err
 		}
 		view.Created, view.Replaced = created, takeover
+		view.TookName, view.TookUnread = tookName, tookUnread
 		sid := strconv.FormatInt(session, 10)
 		tx.afterCommit = append(tx.afterCommit, func() {
 			if created {
@@ -394,6 +412,10 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			}
 			if takeover {
 				tx.log.Info("room seat taken over", "room", roomName, "account", accountName, "session", sid, "replaced", held)
+				if tookName != "" {
+					tx.log.Info("name taken over", "name", tookName, "account", accountName, "session", sid,
+						"replaced", held, "unread", tookUnread, "via", "room")
+				}
 			} else {
 				tx.log.Info("room joined", "room", roomName, "account", accountName, "session", sid)
 			}
@@ -564,6 +586,17 @@ WHERE st.session_id = ?`, session).Scan(&roomID, &roomName, &account)
 		return err
 	}
 	if len(ms) <= 1 {
+		var held sql.NullInt64
+		if err := tx.QueryRowContext(tx.ctx, "SELECT held_for FROM rooms WHERE id = ?", roomID).Scan(&held); err != nil {
+			return err
+		}
+		if held.Valid {
+			tx.afterCommit = append(tx.afterCommit, func() {
+				tx.log.Info("room left", "room", roomName, "account", account, "session", session, "reason", why)
+				tx.log.Info("room kept", "room", roomName, "held_for", held.Int64)
+			})
+			return nil
+		}
 		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM rooms WHERE id = ?", roomID); err != nil {
 			return err
 		}
@@ -591,6 +624,72 @@ WHERE st.session_id = ?`, session).Scan(&roomID, &roomName, &account)
 		tx.log.Info("room left", "room", roomName, "account", account, "session", session, "reason", why)
 	})
 	return tx.announce(roomID, session, protocol.KindRoomLeft, why, leaver, text)
+}
+
+// holdRoom keeps the room that old sits in alone open for new, the session
+// that is taking old's name over: the name takeover ends old, and without the
+// hold its room would close with its posts and attachments before new could
+// rejoin. It does nothing when old sits in no room or shares it.
+func (tx *Tx) holdRoom(old, new int64) error {
+	_, err := tx.ExecContext(tx.ctx, `UPDATE rooms SET held_for = ?
+WHERE id = (SELECT room_id FROM seats WHERE session_id = ?)
+  AND (SELECT COUNT(*) FROM seats st WHERE st.room_id = rooms.id) = 1`, new, old)
+	return err
+}
+
+// keptRooms lists, by name, the rooms kept open for session.
+func (tx *Tx) keptRooms(session int64) ([]string, error) {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT name FROM rooms WHERE held_for = ? ORDER BY name_key", session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// closeHeldRooms ends the holds of a session that is ending: a kept room
+// nobody sits in closes, one where other accounts sit becomes an ordinary
+// room (it closes when its last member leaves).
+func (tx *Tx) closeHeldRooms(session int64) error {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT id, name FROM rooms WHERE held_for = ? AND id NOT IN (SELECT room_id FROM seats)", session)
+	if err != nil {
+		return err
+	}
+	type room struct {
+		id   int64
+		name string
+	}
+	var rs []room
+	for rows.Next() {
+		var r room
+		if err := rows.Scan(&r.id, &r.name); err != nil {
+			rows.Close()
+			return err
+		}
+		rs = append(rs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM rooms WHERE id = ?", r.id); err != nil {
+			return err
+		}
+		tx.removeRoomDir(r.id)
+		name := r.name
+		tx.afterCommit = append(tx.afterCommit, func() { tx.log.Info("room closed", "room", name) })
+	}
+	_, err = tx.ExecContext(tx.ctx, "UPDATE rooms SET held_for = NULL WHERE held_for = ?", session)
+	return err
 }
 
 // removeRoomDir queues the removal of a closed room's attachment directory.

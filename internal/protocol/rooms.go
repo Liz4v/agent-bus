@@ -21,7 +21,7 @@ const (
 	MaxAttachmentName = 255
 
 	// ReplacedKeep is how long the broker remembers that a session token
-	// belonged to a session a takeover ended (R19).
+	// belonged to a session a takeover of its room seat or its name ended (R19).
 	ReplacedKeep = 24 * time.Hour
 )
 
@@ -72,8 +72,8 @@ const (
 	CodeNotMember        = "not_member"         // 400
 	CodeNoSuchAttachment = "no_such_attachment" // 404
 	CodeAttachmentGone   = "attachment_gone"    // 410
-	// CodeSessionReplaced is a 401 on any session route: a newer session of
-	// the same account took this session's room seat (R19).
+	// CodeSessionReplaced is a 401 on any session route: another session of
+	// the same account took this session's room seat or name (R19).
 	CodeSessionReplaced = "session_replaced"
 )
 
@@ -210,9 +210,13 @@ type RoomPost struct {
 
 // RoomView answers join, update and GET /v1/room.
 type RoomView struct {
-	Room        string       `json:"room"`
-	Created     bool         `json:"created,omitempty"`
-	Replaced    bool         `json:"replaced,omitempty"`
+	Room     string `json:"room"`
+	Created  bool   `json:"created,omitempty"`
+	Replaced bool   `json:"replaced,omitempty"`
+	// TookName is the name that came with a seat takeover (the new session
+	// held none); TookUnread counts the messages and events that moved.
+	TookName    string       `json:"took_name,omitempty"`
+	TookUnread  int          `json:"took_unread,omitempty"`
 	Members     []Member     `json:"members"`
 	Topic       *Topic       `json:"topic"`
 	Attachments []Attachment `json:"attachments"`

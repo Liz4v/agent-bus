@@ -204,12 +204,15 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request, session int64
 	if !s.decode(w, r, &req) {
 		return
 	}
-	name, err := s.store.ClaimName(r.Context(), session, req.Name)
+	res, err := s.store.TakeName(r.Context(), session, ClaimOptions{Name: req.Name, Takeover: req.Takeover, Seen: s.tracker.Get})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, protocol.ClaimNameResponse{Name: name})
+	if res.Replaced != 0 {
+		s.tracker.Forget(res.Replaced)
+	}
+	s.writeJSON(w, http.StatusOK, protocol.ClaimNameResponse{Name: res.Name, TakenOver: res.TakenOver, Unread: res.Unread, KeptRooms: res.KeptRooms})
 }
 
 func (s *Server) releaseName(w http.ResponseWriter, r *http.Request, session int64) {
