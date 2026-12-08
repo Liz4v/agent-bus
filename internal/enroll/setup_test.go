@@ -409,8 +409,9 @@ func TestSetupWithoutTheCLIPrintsTheManualCommand(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	out := f.allOutput()
-	if !strings.Contains(out, "claude mcp add --scope user agent-bus -- ") || !strings.Contains(out, "shim --broker "+setupURL) {
-		t.Errorf("no manual command:\n%s", out)
+	// The whole line, quoted for the OS: the plan no longer shows the command.
+	if manual := claudecfg.ManualAddCommand(f.env.GOOS, f.written(), setupURL); !strings.Contains(out, manual) {
+		t.Errorf("no manual command %q:\n%s", manual, out)
 	}
 	if strings.Contains(pe.Failures[0].Fix, "{") {
 		t.Errorf("JSON in the manual command: %s", pe.Failures[0].Fix)
