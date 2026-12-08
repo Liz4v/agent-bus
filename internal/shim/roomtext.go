@@ -186,7 +186,7 @@ func RenderRoomView(v protocol.RoomView, limit int) string {
 	case v.Created:
 		how = " (you created it)"
 	case v.Replaced:
-		how = " (you took over your account's seat from an older session)"
+		how = " (you took over your account's seat from another session)"
 	}
 	fmt.Fprintf(&sb, "\n\nYou are in room %s%s. %d member(s).", safeName(v.Room, "(unnamed)"), how, len(v.Members))
 	if v.TookName != "" {

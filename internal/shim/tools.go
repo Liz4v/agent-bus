@@ -277,11 +277,15 @@ func (t *Tools) claimName(ctx context.Context, _ *mcp.CallToolRequest, in claimA
 	}
 	_ = t.m.Refresh(ctx)
 	if resp.TakenOver {
-		text := fmt.Sprintf("You took over the name %s from an earlier session of your account, which has now ended.", resp.Name)
+		text := fmt.Sprintf("You took over the name %s from another session of your account, which has now ended.", resp.Name)
 		if resp.Unread > 0 {
 			text += fmt.Sprintf(" %d unread message(s) and event(s) came with it: call read now.", resp.Unread)
 		}
-		text += " If that session sat in a meeting room, its seat was released; a room it sat in alone is kept open, with its posts and files, until this session ends: rejoin it with room_join only if the user asks."
+		if len(resp.KeptRooms) > 0 {
+			text += fmt.Sprintf(" That session sat alone in meeting room %s, which is kept open for this session with its posts and files: rejoin it with room_join only if the user asks. Once anyone joins it, it is an ordinary room again (it closes when its last member leaves); if nobody does, it closes when this session ends.", strings.Join(resp.KeptRooms, ", "))
+		} else {
+			text += " If that session sat in a meeting room with others, its seat was released: rejoin with room_join only if the user asks."
+		}
 		return t.ok(text + " Any session on this broker that knows the name can message you. Then call wake_command and run its command in the background, so an idle session is woken when a message arrives.")
 	}
 	return t.ok(fmt.Sprintf(`You are now reachable as %s. Any session on this broker that knows the name can message you, so give the name to the user to pass on to whoever should write to you, and get the name of the session you want to write to from the user. Then call wake_command and run its command in the background, so an idle session is woken when a message arrives.`,

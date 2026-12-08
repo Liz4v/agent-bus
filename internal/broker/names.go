@@ -65,6 +65,9 @@ type ClaimResult struct {
 	TakenOver bool
 	Unread    int
 	Replaced  int64
+	// KeptRooms are the rooms kept open for the caller after a takeover
+	// (see Tx.holdRoom), by name.
+	KeptRooms []string
 }
 
 // ClaimName gives the session a broker-wide unique name (N8). It returns the
@@ -234,7 +237,11 @@ func (s *Store) TakeName(ctx context.Context, session int64, opt ClaimOptions) (
 			if err := tx.deleteSession(holder, reasonNameTaken); err != nil {
 				return err
 			}
-			out = ClaimResult{Name: name, TakenOver: true, Unread: n, Replaced: holder}
+			kept, err := tx.keptRooms(session)
+			if err != nil {
+				return err
+			}
+			out = ClaimResult{Name: name, TakenOver: true, Unread: n, Replaced: holder, KeptRooms: kept}
 			changed = true
 			return nil
 		case !errors.Is(err, sql.ErrNoRows):

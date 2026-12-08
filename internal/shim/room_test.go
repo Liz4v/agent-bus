@@ -292,7 +292,7 @@ func TestReplacedSessionRoomJoinReturnsNoticeThenJoins(t *testing.T) {
 	s2 := newShimWith(t, tb, tb.newClient(cred), nil, false)
 	s1.mustOK("room_join", map[string]any{"room": "standup"})
 	out := s2.mustOK("room_join", map[string]any{"room": "standup"})
-	if !strings.Contains(out, "you took over your account's seat from an older session") {
+	if !strings.Contains(out, "you took over your account's seat from another session") {
 		t.Fatalf("takeover join: %s", out)
 	}
 	eventuallyDropped(t, s1.sess)

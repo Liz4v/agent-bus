@@ -212,7 +212,7 @@ func (s *Server) claimName(w http.ResponseWriter, r *http.Request, session int64
 	if res.Replaced != 0 {
 		s.tracker.Forget(res.Replaced)
 	}
-	s.writeJSON(w, http.StatusOK, protocol.ClaimNameResponse{Name: res.Name, TakenOver: res.TakenOver, Unread: res.Unread})
+	s.writeJSON(w, http.StatusOK, protocol.ClaimNameResponse{Name: res.Name, TakenOver: res.TakenOver, Unread: res.Unread, KeptRooms: res.KeptRooms})
 }
 
 func (s *Server) releaseName(w http.ResponseWriter, r *http.Request, session int64) {

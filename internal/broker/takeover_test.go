@@ -343,7 +343,9 @@ func TestTakeoverKeepsLoneRoom(t *testing.T) {
 	joinRoom(t, e.s, me, "solo", "")
 	postTo(t, e.s, me, protocol.PostRequest{Kind: "info", Text: "notes"})
 	_, a2 := e.newSess()
-	e.must(a2, "alice", true)
+	if r := e.must(a2, "alice", true); len(r.KeptRooms) != 1 || r.KeptRooms[0] != "solo" {
+		t.Fatalf("kept rooms = %v", r.KeptRooms)
+	}
 	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", a2) != 1 ||
 		countRows(t, e.s, "SELECT COUNT(*) FROM seats") != 0 {
 		t.Fatal("the lone member's room must be kept for the new session, without seats")
@@ -357,7 +359,9 @@ func TestTakeoverKeepsLoneRoom(t *testing.T) {
 	}
 	// Another crash and claim: the hold moves on with the name.
 	_, a3 := e.newSess()
-	e.must(a3, "alice", true)
+	if r := e.must(a3, "alice", true); len(r.KeptRooms) != 1 || r.KeptRooms[0] != "solo" {
+		t.Fatalf("moved kept rooms = %v", r.KeptRooms)
+	}
 	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", a3) != 1 {
 		t.Fatal("the hold must move with the name")
 	}

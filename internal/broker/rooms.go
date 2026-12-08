@@ -635,6 +635,24 @@ WHERE id = (SELECT room_id FROM seats WHERE session_id = ?)
 	return err
 }
 
+// keptRooms lists, by name, the rooms kept open for session.
+func (tx *Tx) keptRooms(session int64) ([]string, error) {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT name FROM rooms WHERE held_for = ? ORDER BY name_key", session)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // closeHeldRooms closes the rooms still kept for a session that is ending
 // (nobody has sat down in them since).
 func (tx *Tx) closeHeldRooms(session int64) error {

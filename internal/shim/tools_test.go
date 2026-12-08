@@ -929,6 +929,23 @@ func TestClaimTakeoverTextReportsUnreadOnlyWhenThereAreSome(t *testing.T) {
 	if !strings.Contains(text, "took over the name carol") || strings.Contains(text, "unread") || strings.Contains(text, "call read") {
 		t.Fatalf("takeover without unread: %s", text)
 	}
+	if !strings.Contains(text, "with others, its seat was released") || strings.Contains(text, "kept open") {
+		t.Fatalf("takeover without a kept room: %s", text)
+	}
+}
+
+func TestClaimTakeoverTextNamesTheKeptRoom(t *testing.T) {
+	_, a, b := ownAccountPair(t)
+	a.mustOK("claim_name", map[string]any{"name": "alice"})
+	a.mustOK("room_join", map[string]any{"room": "solo"})
+	text := b.mustOK("claim_name", map[string]any{"name": "alice", "takeover": true})
+	if !strings.Contains(text, "sat alone in meeting room solo") || !strings.Contains(text, "kept open") ||
+		!strings.Contains(text, "ordinary room") || strings.Contains(text, "with others") {
+		t.Fatalf("takeover with a kept room: %s", text)
+	}
+	if got := b.mustOK("room_join", map[string]any{"room": "solo"}); strings.Contains(got, "created") {
+		t.Fatalf("the kept room must be found, not created: %s", got)
+	}
 }
 
 func TestClaimWhileReplacedPendingIsRefusedWithoutARequest(t *testing.T) {

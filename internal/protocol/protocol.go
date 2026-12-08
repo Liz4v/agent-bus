@@ -119,10 +119,14 @@ type ClaimNameRequest struct {
 }
 type ClaimNameResponse struct {
 	Name string `json:"name"`
-	// TakenOver is set when the name came from an earlier session of the
+	// TakenOver is set when the name came from another session of the
 	// account; Unread counts the messages and events that moved with it.
 	TakenOver bool `json:"taken_over,omitempty"`
 	Unread    int  `json:"unread,omitempty"`
+	// KeptRooms names the meeting rooms kept open for the caller after a
+	// takeover: rooms the earlier session sat in alone, which it would
+	// otherwise have closed by ending.
+	KeptRooms []string `json:"kept_rooms,omitempty"`
 }
 
 // DELETE /v1/name. Released is the name that was held, or "" if none was.

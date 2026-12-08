@@ -74,7 +74,7 @@ func TestRoomViewStartsWithThePreambleAndKeepsPeerTextInsideElements(t *testing.
 }
 
 func TestRoomViewHeaderVariants(t *testing.T) {
-	if out := RenderRoomView(protocol.RoomView{Room: "r", Replaced: true}, 100); !strings.Contains(out, "you took over your account's seat from an older session") {
+	if out := RenderRoomView(protocol.RoomView{Room: "r", Replaced: true}, 100); !strings.Contains(out, "you took over your account's seat from another session") {
 		t.Fatal(out)
 	}
 	if out := RenderRoomView(protocol.RoomView{Room: "r"}, 100); strings.Contains(out, "you created it") || strings.Contains(out, "took over") {
