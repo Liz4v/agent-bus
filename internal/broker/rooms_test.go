@@ -714,7 +714,7 @@ func TestRoomMigrationFromV3KeepsData(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 {
+	if v != schemaVersion {
 		t.Fatalf("user_version = %d", v)
 	}
 	r := sync0(t, s, a, protocol.SyncRequest{})

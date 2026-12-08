@@ -104,6 +104,10 @@ WHERE session_id = ? AND room_meta IS NULL ORDER BY id`, new, old)
 	if _, err := tx.ExecContext(ctx, "DELETE FROM inbox WHERE session_id = ? AND room_meta IS NULL", old); err != nil {
 		return 0, err
 	}
+	// A room kept open for old (see holdRoom) is kept for new from now on.
+	if _, err := tx.ExecContext(ctx, "UPDATE rooms SET held_for = ? WHERE held_for = ?", new, old); err != nil {
+		return 0, err
+	}
 	rows, err := tx.QueryContext(ctx,
 		"SELECT CASE WHEN lo = ? THEN hi ELSE lo END AS other FROM partners WHERE lo = ? OR hi = ? ORDER BY other", old, old, old)
 	if err != nil {
@@ -222,6 +226,9 @@ func (s *Store) TakeName(ctx context.Context, session int64, opt ClaimOptions) (
 				return err
 			}
 			if err := tx.markReplaced(holder, acct); err != nil {
+				return err
+			}
+			if err := tx.holdRoom(holder, session); err != nil {
 				return err
 			}
 			if err := tx.deleteSession(holder, reasonNameTaken); err != nil {

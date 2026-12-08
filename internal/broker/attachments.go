@@ -237,12 +237,14 @@ func (s *Store) OpenAttachment(ctx context.Context, session int64, id int64) (pr
 	return att, f, nil
 }
 
-// CleanAttachments is the startup cleanup (R12): close rooms without seats,
+// CleanAttachments is the startup cleanup (R12): close rooms without seats
+// (except one kept for a session that still exists),
 // then remove temp files, directories of vanished rooms and files that are not
 // the id of a kept attachment of their room.
 func (s *Store) CleanAttachments(ctx context.Context) error {
 	err := s.update(ctx, func(tx *Tx) error {
-		res, err := tx.ExecContext(ctx, "DELETE FROM rooms WHERE id NOT IN (SELECT room_id FROM seats)")
+		res, err := tx.ExecContext(ctx, `DELETE FROM rooms WHERE id NOT IN (SELECT room_id FROM seats)
+  AND (held_for IS NULL OR held_for NOT IN (SELECT id FROM sessions))`)
 		if err != nil {
 			return err
 		}

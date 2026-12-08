@@ -63,7 +63,7 @@ func accountGoneNotice(status, room string) string {
 	}
 }
 
-// replacedNotice is the one-time notice for a session that a newer session of
+// replacedNotice is the one-time notice for a session that another session of
 // the same account ended by taking over its name or its room seat (R15, R19).
 // The shim cannot tell which, so one text covers both. room is the room the
 // mirror held, "" if unknown. The broker's own text is never shown.
@@ -72,7 +72,7 @@ func replacedNotice(room string) string {
 	if protocol.ValidName(room) {
 		seat += " (room " + room + ")"
 	}
-	return "A newer session of your agent-bus account took over this session's " + seat + ", so this session ended. " +
+	return "Another session of your agent-bus account took over this session's " + seat + ", so this session ended. " +
 		"The name, its unread messages and the seat may now be with that session, or were released. " +
 		"Do not claim that name again (claim_name, with or without takeover) or call room_join again unless the user asks: " +
 		"the other session holds them, and taking them back would end it in turn."

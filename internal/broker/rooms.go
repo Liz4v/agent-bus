@@ -333,6 +333,11 @@ func (s *Store) JoinRoom(ctx context.Context, session int64, req protocol.JoinRo
 			return err
 		}
 		cargs := ctxArgs(req.Context)
+		// A seat is taken: a room kept open after a name takeover is an
+		// ordinary room again.
+		if _, err := tx.ExecContext(ctx, "UPDATE rooms SET held_for = NULL WHERE id = ?", roomID); err != nil {
+			return err
+		}
 		if takeover {
 			args := append([]any{session, wake}, cargs...)
 			args = append(args, roomID, acct)
@@ -579,6 +584,17 @@ WHERE st.session_id = ?`, session).Scan(&roomID, &roomName, &account)
 		return err
 	}
 	if len(ms) <= 1 {
+		var held sql.NullInt64
+		if err := tx.QueryRowContext(tx.ctx, "SELECT held_for FROM rooms WHERE id = ?", roomID).Scan(&held); err != nil {
+			return err
+		}
+		if held.Valid {
+			tx.afterCommit = append(tx.afterCommit, func() {
+				tx.log.Info("room left", "room", roomName, "account", account, "session", session, "reason", why)
+				tx.log.Info("room kept", "room", roomName, "held_for", held.Int64)
+			})
+			return nil
+		}
 		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM rooms WHERE id = ?", roomID); err != nil {
 			return err
 		}
@@ -606,6 +622,52 @@ WHERE st.session_id = ?`, session).Scan(&roomID, &roomName, &account)
 		tx.log.Info("room left", "room", roomName, "account", account, "session", session, "reason", why)
 	})
 	return tx.announce(roomID, session, protocol.KindRoomLeft, why, leaver, text)
+}
+
+// holdRoom keeps the room that old sits in alone open for new, the session
+// that is taking old's name over: the name takeover ends old, and without the
+// hold its room would close with its posts and attachments before new could
+// rejoin. It does nothing when old sits in no room or shares it.
+func (tx *Tx) holdRoom(old, new int64) error {
+	_, err := tx.ExecContext(tx.ctx, `UPDATE rooms SET held_for = ?
+WHERE id = (SELECT room_id FROM seats WHERE session_id = ?)
+  AND (SELECT COUNT(*) FROM seats st WHERE st.room_id = rooms.id) = 1`, new, old)
+	return err
+}
+
+// closeHeldRooms closes the rooms still kept for a session that is ending
+// (nobody has sat down in them since).
+func (tx *Tx) closeHeldRooms(session int64) error {
+	rows, err := tx.QueryContext(tx.ctx, "SELECT id, name FROM rooms WHERE held_for = ? AND id NOT IN (SELECT room_id FROM seats)", session)
+	if err != nil {
+		return err
+	}
+	type room struct {
+		id   int64
+		name string
+	}
+	var rs []room
+	for rows.Next() {
+		var r room
+		if err := rows.Scan(&r.id, &r.name); err != nil {
+			rows.Close()
+			return err
+		}
+		rs = append(rs, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		if _, err := tx.ExecContext(tx.ctx, "DELETE FROM rooms WHERE id = ?", r.id); err != nil {
+			return err
+		}
+		tx.removeRoomDir(r.id)
+		name := r.name
+		tx.afterCommit = append(tx.afterCommit, func() { tx.log.Info("room closed", "room", name) })
+	}
+	return nil
 }
 
 // removeRoomDir queues the removal of a closed room's attachment directory.

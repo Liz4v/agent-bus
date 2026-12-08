@@ -72,7 +72,7 @@ const (
 	CodeNotMember        = "not_member"         // 400
 	CodeNoSuchAttachment = "no_such_attachment" // 404
 	CodeAttachmentGone   = "attachment_gone"    // 410
-	// CodeSessionReplaced is a 401 on any session route: a newer session of
+	// CodeSessionReplaced is a 401 on any session route: another session of
 	// the same account took this session's room seat or name (R19).
 	CodeSessionReplaced = "session_replaced"
 )

@@ -333,14 +333,92 @@ func TestTakeoverEndsOldSessionAndSeat(t *testing.T) {
 	if len(rows) != 1 || rows[0].Kind != protocol.KindRoomLeft || rows[0].Room.Event != protocol.LeaveEnded {
 		t.Fatalf("pal rows: %+v", rows)
 	}
-	// Lone member.
+}
+
+// A name takeover that ends a lone member keeps its room open for the new
+// session, with its posts, until that session sits down or ends.
+func TestTakeoverKeepsLoneRoom(t *testing.T) {
+	e := newTkEnv(t)
+	me := roomUser{name: "me", session: e.a1, account: e.acct}
+	joinRoom(t, e.s, me, "solo", "")
+	postTo(t, e.s, me, protocol.PostRequest{Kind: "info", Text: "notes"})
+	_, a2 := e.newSess()
+	e.must(a2, "alice", true)
+	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", a2) != 1 ||
+		countRows(t, e.s, "SELECT COUNT(*) FROM seats") != 0 {
+		t.Fatal("the lone member's room must be kept for the new session, without seats")
+	}
+	if !strings.Contains(e.logs.String(), "room kept") {
+		t.Fatalf("no room kept line: %s", e.logs.String())
+	}
+	// The broker restarts: the kept room survives the startup cleanup.
+	if err := e.s.CleanAttachments(bg); err != nil {
+		t.Fatal(err)
+	}
+	// Another crash and claim: the hold moves on with the name.
+	_, a3 := e.newSess()
+	e.must(a3, "alice", true)
+	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", a3) != 1 {
+		t.Fatal("the hold must move with the name")
+	}
+	// Rejoining finds the posts and makes the room an ordinary one again.
+	v := joinRoom(t, e.s, roomUser{name: "me", session: a3, account: e.acct}, "solo", "")
+	if v.Created || len(v.Posts) != 1 || v.Posts[0].Text != "notes" {
+		t.Fatalf("rejoined view: created %v, posts %+v", v.Created, v.Posts)
+	}
+	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms WHERE held_for IS NOT NULL") != 0 {
+		t.Fatal("a seat must clear the hold")
+	}
+	if _, err := e.s.LeaveRoom(bg, a3); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms") != 0 {
+		t.Fatal("an ordinary room closes when its last member leaves")
+	}
+}
+
+// A kept room closes when the session it is kept for ends without rejoining,
+// and the startup cleanup closes one kept for a session that no longer exists.
+func TestTakeoverKeptRoomCloses(t *testing.T) {
+	e := newTkEnv(t)
+	me := roomUser{name: "me", session: e.a1, account: e.acct}
+	joinRoom(t, e.s, me, "solo", "")
+	_, a2 := e.newSess()
+	e.must(a2, "alice", true)
+	if err := e.s.DeleteSelf(bg, a2); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e.s, "SELECT COUNT(*) FROM rooms") != 0 {
+		t.Fatal("the kept room must close with its session")
+	}
+
+	e2 := newTkEnv(t)
+	joinRoom(t, e2.s, roomUser{name: "me", session: e2.a1, account: e2.acct}, "solo", "")
+	_, b2 := e2.newSess()
+	e2.must(b2, "alice", true)
+	// As after a rollback to a broker that deleted the session silently.
+	if _, err := e2.s.db.Exec("UPDATE rooms SET held_for = -1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.s.CleanAttachments(bg); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e2.s, "SELECT COUNT(*) FROM rooms") != 0 {
+		t.Fatal("a room kept for a vanished session must close at start")
+	}
+
+	// Another account sits down in the kept room: it is an ordinary room again.
 	e3 := newTkEnv(t)
-	me3 := roomUser{name: "me", session: e3.a1, account: e3.acct}
-	joinRoom(t, e3.s, me3, "solo", "")
+	joinRoom(t, e3.s, roomUser{name: "me", session: e3.a1, account: e3.acct}, "solo", "")
 	_, c2 := e3.newSess()
 	e3.must(c2, "alice", true)
-	if countRows(t, e3.s, "SELECT COUNT(*) FROM rooms") != 0 {
-		t.Fatal("a lone member's room must close")
+	pal := newRoomUser(t, e3.s, "pal")
+	joinRoom(t, e3.s, pal, "solo", "")
+	if err := e3.s.DeleteSelf(bg, c2); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e3.s, "SELECT COUNT(*) FROM seats") != 1 || countRows(t, e3.s, "SELECT COUNT(*) FROM rooms WHERE held_for IS NULL") != 1 {
+		t.Fatal("pal's room must stay, with no hold")
 	}
 }
 

@@ -118,7 +118,7 @@ func TestMigrationIdempotent(t *testing.T) {
 	}
 	defer s.Close()
 	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 5 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != schemaVersion {
 		t.Fatalf("user_version = %d, %v", v, err)
 	}
 	var n int
@@ -574,8 +574,8 @@ func TestMigrationV1ToCurrentDropsDataAndSetsVersion(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 {
-		t.Fatalf("user_version = %d, want 5", v)
+	if v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
 	}
 	for _, tbl := range []string{"sessions", "inbox", "partners", "departed", "accounts", "retired", "settings"} {
 		var n int
@@ -745,8 +745,8 @@ func TestMigrationV2ToV3KeepsAccountsAndDropsChannelData(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 {
-		t.Fatalf("user_version = %d, want 5", v)
+	if v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
 	}
 	counts := map[string]int{"accounts": 2, "retired": 1, "settings": 1, "sessions": 0, "inbox": 0, "partners": 0, "departed": 0}
 	for tbl, want := range counts {
@@ -788,8 +788,8 @@ func TestMigrationFreshDatabaseIsV3(t *testing.T) {
 	defer s.Close()
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 {
-		t.Fatalf("user_version = %d, want 5", v)
+	if v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
 	}
 	for _, tbl := range []string{"accounts", "retired", "settings", "sessions", "partners", "departed", "inbox"} {
 		if _, err := s.db.Exec("SELECT 1 FROM " + tbl); err != nil {
@@ -854,7 +854,7 @@ func TestMigrationV4ToV5KeepsDataAndAddsInvites(t *testing.T) {
 	if _, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES('keep', 'me')`); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"DROP TABLE invites", "PRAGMA user_version = 4"} {
+	for _, q := range []string{"DROP TABLE invites", "ALTER TABLE rooms DROP COLUMN held_for", "PRAGMA user_version = 4"} {
 		if _, err := s.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}
@@ -862,12 +862,12 @@ func TestMigrationV4ToV5KeepsDataAndAddsInvites(t *testing.T) {
 	s.Close()
 	s, err = OpenStore(path, nil, nil)
 	if err != nil {
-		t.Fatalf("migrating v4 to v5: %v", err)
+		t.Fatalf("migrating v4 to the current schema: %v", err)
 	}
 	var v int
 	s.db.QueryRow("PRAGMA user_version").Scan(&v)
-	if v != 5 {
-		t.Fatalf("user_version = %d, want 5", v)
+	if v != schemaVersion {
+		t.Fatalf("user_version = %d, want %d", v, schemaVersion)
 	}
 	var val string
 	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key = 'keep'`).Scan(&val); err != nil || val != "me" {
