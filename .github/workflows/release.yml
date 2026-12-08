@@ -36,7 +36,7 @@ jobs:
             echo "::notice::$TAG is not a release tag vX.Y.Z; nothing to do"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.tag.outputs.valid == 'true'
       # The toolchain pinned in mise.toml, as in development and in test.yml.
       - uses: jdx/mise-action@v5
