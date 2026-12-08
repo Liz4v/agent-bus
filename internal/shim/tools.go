@@ -282,7 +282,7 @@ func (t *Tools) claimName(ctx context.Context, _ *mcp.CallToolRequest, in claimA
 			text += fmt.Sprintf(" %d unread message(s) and event(s) came with it: call read now.", resp.Unread)
 		}
 		if len(resp.KeptRooms) > 0 {
-			text += fmt.Sprintf(" That session sat alone in meeting room %s, which is kept open for this session with its posts and files: rejoin it with room_join only if the user asks. Once anyone joins it, it is an ordinary room again (it closes when its last member leaves); if nobody does, it closes when this session ends.", strings.Join(resp.KeptRooms, ", "))
+			text += fmt.Sprintf(" That session sat alone in meeting room %s, which is kept open for this session with its posts and files, even if members of other accounts come and go: rejoin it with room_join only if the user asks. Once a session of your account joins it, it is an ordinary room again (it closes when its last member leaves); otherwise the hold ends with this session.", strings.Join(resp.KeptRooms, ", "))
 		} else {
 			text += " If that session sat in a meeting room with others, its seat was released: rejoin with room_join only if the user asks."
 		}

@@ -411,18 +411,47 @@ func TestTakeoverKeptRoomCloses(t *testing.T) {
 		t.Fatal("a room kept for a vanished session must close at start")
 	}
 
-	// Another account sits down in the kept room: it is an ordinary room again.
+	// Another account comes and goes: the hold stays, and the room with it.
 	e3 := newTkEnv(t)
 	joinRoom(t, e3.s, roomUser{name: "me", session: e3.a1, account: e3.acct}, "solo", "")
 	_, c2 := e3.newSess()
 	e3.must(c2, "alice", true)
 	pal := newRoomUser(t, e3.s, "pal")
 	joinRoom(t, e3.s, pal, "solo", "")
+	if countRows(t, e3.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", c2) != 1 {
+		t.Fatal("another account's join must not end the hold")
+	}
+	if _, err := e3.s.LeaveRoom(bg, pal.session); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e3.s, "SELECT COUNT(*) FROM rooms WHERE held_for = ?", c2) != 1 {
+		t.Fatal("a visitor leaving last must not close a kept room")
+	}
+	// The session it is kept for ends while another account sits there: the
+	// room stays as an ordinary one and closes when that member leaves.
+	joinRoom(t, e3.s, pal, "solo", "")
 	if err := e3.s.DeleteSelf(bg, c2); err != nil {
 		t.Fatal(err)
 	}
 	if countRows(t, e3.s, "SELECT COUNT(*) FROM seats") != 1 || countRows(t, e3.s, "SELECT COUNT(*) FROM rooms WHERE held_for IS NULL") != 1 {
 		t.Fatal("pal's room must stay, with no hold")
+	}
+	if _, err := e3.s.LeaveRoom(bg, pal.session); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, e3.s, "SELECT COUNT(*) FROM rooms") != 0 {
+		t.Fatal("the room must close when its last member leaves after the hold ended")
+	}
+
+	// Another session of the same account sits down: the hold ends.
+	e4 := newTkEnv(t)
+	joinRoom(t, e4.s, roomUser{name: "me", session: e4.a1, account: e4.acct}, "solo", "")
+	_, d2 := e4.newSess()
+	e4.must(d2, "alice", true)
+	_, d3 := e4.newSess()
+	joinRoom(t, e4.s, roomUser{name: "me", session: d3, account: e4.acct}, "solo", "")
+	if countRows(t, e4.s, "SELECT COUNT(*) FROM rooms WHERE held_for IS NOT NULL") != 0 {
+		t.Fatal("a join by the account the room is kept for must end the hold")
 	}
 }
 
