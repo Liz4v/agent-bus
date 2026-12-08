@@ -370,6 +370,34 @@ func TestSetupDoesNotPutEnvValuesInTheCLIArguments(t *testing.T) {
 	}
 }
 
+func TestSetupWithoutTheCLIPreviewsManualRegistration(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		name := "add"
+		if existing {
+			name = "replace"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newSetupFx(t, "no\n")
+			f.version = "" // no claude on PATH
+			f.broker(setupURL, true, true, false)
+			if existing {
+				f.claudeJSON(`{"mcpServers":{"agent-bus":{"command":"/old/agent-bus","args":["shim"]}}}`)
+			}
+			if err := f.setup(); !errors.Is(err, ErrDeclined) {
+				t.Fatalf("err = %v\n%s", err, f.allOutput())
+			}
+			plan, _, prompted := strings.Cut(f.out.String(), "Apply these changes?")
+			if !prompted {
+				t.Fatalf("no confirmation prompt:\n%s", f.out.String())
+			}
+			const want = "MCP server:  claude was not found; setup will print what to run manually"
+			if !strings.Contains(plan, want) {
+				t.Errorf("expected %q before confirmation:\n%s", want, plan)
+			}
+		})
+	}
+}
+
 func TestSetupWithoutTheCLIPrintsTheManualCommand(t *testing.T) {
 	f := newSetupFx(t, "yes\n")
 	f.version = "" // no claude on PATH
@@ -381,8 +409,9 @@ func TestSetupWithoutTheCLIPrintsTheManualCommand(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	out := f.allOutput()
-	if !strings.Contains(out, "claude mcp add --scope user agent-bus -- ") || !strings.Contains(out, "shim --broker "+setupURL) {
-		t.Errorf("no manual command:\n%s", out)
+	// The whole line, quoted for the OS: the plan no longer shows the command.
+	if manual := claudecfg.ManualAddCommand(f.env.GOOS, f.written(), setupURL); !strings.Contains(out, manual) {
+		t.Errorf("no manual command %q:\n%s", manual, out)
 	}
 	if strings.Contains(pe.Failures[0].Fix, "{") {
 		t.Errorf("JSON in the manual command: %s", pe.Failures[0].Fix)
