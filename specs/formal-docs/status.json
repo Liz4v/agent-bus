@@ -6,6 +6,7 @@
   "completed_steps": [],
   "errors": [],
   "notes": [
-    "Critic round 1 (2026-12-22): 2B/8W/7N applied, 0 decisions open, verdict Blockers fixed, verify next round."
+    "Critic round 1 (2026-12-22): 2B/8W/7N applied, 0 decisions open, verdict Blockers fixed, verify next round.",
+    "Critic round 2 (2026-12-22): 0B/7W/6N applied, 0 decisions open, verdict Approved."
   ]
 }

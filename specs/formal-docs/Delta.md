@@ -12,6 +12,7 @@
 - An explanation of why human trust steps are deliberate decisions and not relayed agent work.
 - Team guide: the `TEAM.md` convention (#12), the `DECISIONS.md` log (#13), and git versus room attachments (#14).
 - General guidance for upgrading and rolling back released versions.
+- A Go test that checks the links, anchors and documentation pointers (test code only).
 
 ## MODIFIED
 

@@ -23,7 +23,7 @@ The old README is taken apart by reader and rebuilt as a short README, a `docs/`
 
 **D8. Pointers are paths with anchors.** `CLAUDE.md` and both skills name a place as a code span such as `docs/guide/messaging.md#names`, which works in a checkout, in an installed skill and for the test in D9.
 
-**D9. A small Go test keeps the links alive.** `internal/scripttest/docs_test.go` checks every relative link and anchor in `README.md`, `CONTRIBUTING.md` and `docs/**/*.md`, and every D8 pointer in `CLAUDE.md` and `skills/*/SKILL.md`. `skills/skills_test.go` and `internal/scripttest` already hold such repository checks. The rule "all links must resolve, anchors included" would otherwise be verified once and then decay. It is test code only and changes no behaviour. It skips code fences and inline code. It is the one item beyond the Analyst's scope list, so the user is asked (see Risks).
+**D9. A small Go test keeps the links alive.** `internal/scripttest/docs_test.go` checks every relative link and anchor in `README.md`, `CONTRIBUTING.md` and `docs/**/*.md`, and every D8 pointer in `CLAUDE.md` and `skills/*/SKILL.md`. `skills/skills_test.go` and `internal/scripttest` already hold such repository checks. The rule "all links must resolve, anchors included" would otherwise be verified once and then decay. It is test code only and changes no behaviour. It skips code fences and inline code. The user decided to keep it (after critic round 1), and it is in the Analyst's scope.
 
 ## Layout and headings (the contract)
 
@@ -87,7 +87,7 @@ At most about 120 lines. Order: title and one-line description, `Why`, `What it 
 
 **Quickstart: your own broker** (one person, own sessions on several hosts). One line before it: on Windows, see `docs/guide/windows.md`; setting up for a team starts the same way and continues in `docs/operator/hostmaster.md`.
 
-1. On an always-on Linux host with systemd that your computers can reach:
+1. On an always-on Linux host with systemd that your computers can reach on port 7700:
    ```sh
    curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sudo sh -s -- --dir /usr/local/bin
    sudo curl -fsSL -o /etc/systemd/system/agent-bus.service https://raw.githubusercontent.com/Liz4v/agent-bus/main/deploy/agent-bus.service
@@ -135,6 +135,7 @@ Both follow the "Next steps" of `install.sh`: account, `setup`, restart, `doctor
   - The file is written by several people. It says whom to ask; it has no authority over an agent's own user.
   - Names are first come, first served, so a name may be free or held by someone else. The verified `account` on a message identifies the sender. Using the account name as the bus name makes this easy to see.
   - A send to a name nobody holds fails and is not kept: tell your person, do not retry.
+  - The agent that receives the request shows it to its own person before acting on it (a first message is marked `first-contact`), and answers with that person's decision.
 - *Keep a decision log* (#13): messages are deleted on read and rooms keep only a window, so agreements go into the repository. A `DECISIONS.md` sample with the seven columns date, raised by, issue, action, resolution, approved by, commit. The agent whose human approved a cross-person decision appends the row and commits it with the related work. A commit cannot contain its own hash, so the column names an earlier commit of the work, or says "this commit". An entry records an approval and never replaces it: a request is answered only with the supervisor's decision (link to `rooms.md#who-answers-a-post`).
 - *Share files* (#14): guidance, not a rule. Git for files that belong in git or exceed the broker's attachment limit (50 MiB by default); a room attachment otherwise. With a shared repository, a git pointer in a room post (`repo`, `commit`, `path`) is better than an upload.
 - *Before a working session* (#15): one checklist: everyone on the same version (`agent-bus version`; `agent-bus status` shows the broker's and this host's), upgraded before and not during the session; `agent-bus doctor` without a FAIL and the account `active` on each machine; the account limit raised first if the group exceeds it (default 5, the hostmaster included); one broker URL for everyone (the broker file is named after host and port); an always-on broker host and not a laptop that may sleep, because the broker is a single point of failure; an agreed room name.
@@ -188,8 +189,10 @@ No schema changes.
 | `internal/scripttest/scripttest.go` | the package comment mentions the document links |
 
 **Skill pointers**
-- `agent-bus`: "Source of truth: the repository's `docs/guide/messaging.md`, `docs/guide/rooms.md` and `docs/security.md`."
-- `agent-bus-hostmaster`: "Source of truth: the repository's `docs/operator/hostmaster.md` and `docs/security.md`."
+- `agent-bus`: "Source of truth: the repository's `docs/guide/messaging.md`, `docs/guide/rooms.md`, `docs/reference/versions.md` and `docs/security.md`."
+- `agent-bus-hostmaster`: "Source of truth: the repository's `docs/operator/hostmaster.md`, `docs/reference/versions.md` and `docs/security.md`."
+
+Both skills restate the version and feature rules, which today are inside "The agent workflow".
 
 **`CLAUDE.md`**
 
@@ -207,9 +210,9 @@ No schema changes.
 | features and refusal texts vs the README | `docs/reference/versions.md`, `docs/security.md#versions-and-features` |
 | invite and pending limits vs "the README" | `docs/operator/hostmaster.md#limits`, `docs/guide/account.md`, `docs/security.md#invites` |
 | human-only commands and setup messages | add `docs/reference/commands.md#human-only-commands`, `docs/guide/messaging.md#when-a-tool-reports-a-setup-problem`, `docs/security.md#human-only-commands` |
-| the plugin | `docs/guide/claude-code.md#with-the-plugin` |
+| the plugin (tool prefix, hook form, launcher search order) | `docs/guide/claude-code.md#with-the-plugin` and `#the-stop-hook`, `docs/guide/troubleshooting.md#common-problems` (the tool prefix), `docs/security.md#setup-plugin-and-installers` (the search order); each written as a full path |
 | `doctor`, `setup`, minimum version, sandbox, broker defaults | `docs/guide/claude-code.md`, `docs/guide/troubleshooting.md`, `docs/guide/windows.md`, `docs/reference/commands.md#which-broker-a-command-uses`, `docs/security.md#setup-plugin-and-installers` |
-| install scripts and `release.yml` | `docs/guide/install.md`, `docs/operator/broker.md#install`, `docs/operator/upgrading.md`, `CONTRIBUTING.md#cut-a-release`, **and** the scripts' "Next steps" vs both README quickstarts |
+| install scripts and `release.yml` | `docs/guide/install.md`, `docs/operator/broker.md#install`, `docs/operator/upgrading.md`, `docs/reference/commands.md#environment-variables`, `docs/security.md#setup-plugin-and-installers`, `CONTRIBUTING.md#versions` and `CONTRIBUTING.md#cut-a-release`, **and** the scripts' "Next steps" vs both README quickstarts |
 | (new entry) | broker flags, state files, log lines, control socket, migrations vs `docs/operator/broker.md` and `docs/operator/upgrading.md` |
 | (new entry) | the Unix/Windows differences (`internal/platform`, the Windows branches in `internal/enroll`, `internal/doctor` and `internal/claudecfg`) vs `docs/guide/windows.md` and `docs/security.md#local-files-and-sockets`; today the "Connect a Claude Code session" entry covers them |
 | (new entry) | the attachment limits, message deletion and reply rules that `docs/guide/teamwork.md` relies on |
@@ -225,13 +228,14 @@ No schema changes.
 | No statement lost | walk Inventory.md row by row against the source line |
 | Nothing else changed | `git diff 1f361bb --stat` shows only the files listed above and the spec (commit first, or `git add -N` new files: the command omits untracked ones) |
 | Repository tests | `go vet ./...`, `gofmt -l .`, `just test`, and `claude plugin validate .` when the CLI is present |
+| The baseline is still current | `git fetch origin main`, then `git diff 1f361bb origin/main -- README.md CLAUDE.md skills`. Any change found there must be carried into the new documents, with an Inventory row: a merge would show it only as a conflict with the replaced README |
 | Privacy | search the new files for host names, home paths and email addresses |
 
 ## Dependencies Between Steps
 
 - The pages (steps 1 to 17) depend only on the heading contract and Inventory.md, not on each other. Step 18 reads the finished guide pages, so it follows steps 2, 3, 4, 6 and 7.
 - The index (step 19) follows the pages.
-- The test (step 20) can be written at any time, but it passes only when all pages exist.
+- The test (step 20) can be written at any time, but it passes only when all pages exist. Pages link to pages that are not written yet, so commit the test with or after the last page (step 19), never before.
 - The swap (steps 21 to 24) follows all pages. Steps 21 to 24 go into **one commit**, because the skills are live through symlinks and `CLAUDE.md` is read by every session.
 - The checks (steps 25 to 28) come last.
 
@@ -243,7 +247,8 @@ No schema changes.
 
 ## Risks & Open Questions
 
-- **The link test is new code in a documentation feature** (D9). Recommended. If the user declines: drop step 20 (with the package comment in `scripttest.go`), Inventory A6 and its sentence in `CONTRIBUTING.md`, and the "`internal/scripttest` checks the links" part of the `CLAUDE.md` bullet, and run the same check once from the scratchpad.
+- **The link test is new code in a documentation feature** (D9). Decided by the user: keep it.
+- **`main` may change the old README while this is being written.** The Inventory describes 1f361bb only. Steps 25 and 28 compare the baseline with `origin/main`.
 - **Changed meaning in `security.md`.** The largest risk. D7 and step 25 address it; the critic should sample the "Names", "Registration" and "Human-only commands" sources.
 - **C1 corrects a security statement.** The old text claims a typed confirmation for all six commands. The terminal requirement, which is the actual protection, is unchanged.
 - **The unit comes from `main`, the binary from the latest release.** If the unit ever starts to use a flag that the latest release lacks, the quickstart breaks. Today it uses only `--listen`. The alternative, attaching the unit to releases, changes `release.yml` and is out of scope.

@@ -34,6 +34,7 @@ The reasoning the README must convey:
 - An explanation of how deliberate human trust steps relate to the ethos.
 - Trimming the upgrade notes to what still applies to released versions.
 - Updating every live reference to README sections: `CLAUDE.md` and both `skills/*/SKILL.md`.
+- A small permanent Go test (`internal/scripttest/docs_test.go`) that fails CI when a link or anchor between the documents, or a documentation pointer in `CLAUDE.md` or a skill, breaks. (User, after Phase 2)
 
 **Excluded (non-goals):**
 - Any change to program behaviour, commands, messages, tool descriptions, the install scripts or the wire protocol.
@@ -132,6 +133,7 @@ Questions resolved during this phase, with confirmed answers.
 | What is the "lone broker scenario"? | One person who runs their own broker to link their own sessions across hosts. Setting up a broker for a team starts the same way and continues in the docs. (User) |
 | Keep stub headings in the README for old links, as the issue proposes? | No. They conflict with the README's role. (User) |
 | Where does contributor material (development, releasing) go? | In a root `CONTRIBUTING.md`, as the issue proposes. (User) |
+| Keep the permanent test for doc links, anchors and pointers that Phase 2 proposed? | Yes, keep it. (User, after critic round 1) |
 
 ## Git Baseline
 
