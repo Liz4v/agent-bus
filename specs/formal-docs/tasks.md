@@ -39,7 +39,7 @@
 
 ### Layer: The swap (one commit)
 - [x] Step 21: `README.md`: replace it as designed in "The README" (I1, I3, I5, S1, S2, K7, A1, A8). Done: the ethos sentence is verbatim and comes first, the line that an agent never runs the human-only commands stands before the quickstarts, no reference table or stub heading remains, about 120 lines at most.
-- [ ] Step 22: `CLAUDE.md`: apply the table in "Files to Modify". Done: `grep -n README CLAUDE.md` shows only intended mentions, and every check names a page or heading.
+- [x] Step 22: `CLAUDE.md`: apply the table in "Files to Modify". Done: `grep -n README CLAUDE.md` shows only intended mentions, and every check names a page or heading.
 - [x] Step 23: `skills/agent-bus/SKILL.md`: the pointer on line 8 only.
 - [x] Step 24: `skills/agent-bus-hostmaster/SKILL.md`: the pointer on line 8 only.
 
