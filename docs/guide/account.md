@@ -42,8 +42,6 @@ The result is the **broker file**, `~/.config/agent-bus/brokers/<host>_<port>.js
 
 The shim reads the broker file **once, when it starts**. After running `register`, `claim`, `pin` or `unpin`, restart the running Claude Code or [Hermes](../hermes.md) session.
 
-Next, [configure Claude Code](claude-code.md).
-
 ## Use the account on another computer
 
 Copy that one broker file to the other computer (same path, mode 0600) to use the same account there, or run `register` there. From the first computer, with the file of a broker at `broker-host`:
@@ -54,3 +52,5 @@ scp -p ~/.config/agent-bus/brokers/broker-host_7700.json other-host:.config/agen
 ```
 
 The other computer needs the binary and its own Claude Code configuration, but no second registration.
+
+Next, [configure Claude Code](claude-code.md).

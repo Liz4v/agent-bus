@@ -40,7 +40,7 @@ A request can arrive while the broker is at its account limit. Approving it then
 - The sessions they had talked to get `peer_removed`.
 - The members of a room it sat in get a `room_left` line (account removed).
 
-The hostmaster cannot be removed. Replacing the hostmaster is host-side only: see [Recover or replace the hostmaster](broker.md#recover-or-replace-the-hostmaster).
+The hostmaster cannot be removed through the API. Replacing the hostmaster is host-side only: see [Recover or replace the hostmaster](broker.md#recover-or-replace-the-hostmaster).
 
 ## Limits
 
@@ -58,6 +58,8 @@ A registration that arrives while the broker is at its account limit still waits
 ## The admin tools
 
 A hostmaster session gets six more tools: `admin_list_accounts`, `admin_approve`, `admin_reject`, `admin_remove`, `admin_set_max_accounts` and `admin_subscribe`. They appear only after a restart following `agent-bus claim`, because the hint in the broker file is read at start; `agent-bus status` refreshes the hint.
+
+The agent gets them on a machine where you [installed the binary](../guide/install.md), claimed the broker and [configured Claude Code](../guide/claude-code.md).
 
 `admin_approve`, `admin_reject` and `admin_remove` each name exactly one account. A change should be confirmed with the human first, unless the human pre-authorised it.
 

@@ -28,7 +28,7 @@ Both quickstarts are for a person in a terminal. An agent must never run `claim`
 
 For one person who links their own sessions on several computers. On Windows, see [Windows](docs/guide/windows.md). Setting up for a team starts the same way and continues in [The hostmaster](docs/operator/hostmaster.md).
 
-1. On an always-on Linux host with systemd that your computers can reach on port 7700:
+1. On an always-on Linux host with systemd that your computers can reach on port 7700 (or [build from source](docs/operator/broker.md#from-source)):
 
    ```sh
    curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sudo sh -s -- --dir /usr/local/bin
@@ -46,7 +46,7 @@ For one person who links their own sessions on several computers. On Windows, se
 
    If a command cannot reach the control socket, the broker is still starting, so run it again. The "Next steps" that the installer prints here are for the computers that connect.
 
-2. On your computer. If the installer prints a `PATH` line, apply it before the next command.
+2. On your computer. If the installer prints a `PATH` line, apply it before the next command. There are other [install options](docs/guide/install.md), and [the plugin or a manual setup](docs/guide/claude-code.md) can replace `setup`.
 
    ```sh
    curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sh
@@ -67,7 +67,7 @@ For one person who links their own sessions on several computers. On Windows, se
 
 For a broker that someone else runs. On Windows, see [Windows](docs/guide/windows.md).
 
-1. Install. If the installer prints a `PATH` line, apply it before the next command.
+1. Install ([other options](docs/guide/install.md)). If the installer prints a `PATH` line, apply it before the next command.
 
    ```sh
    curl -fsSL https://github.com/Liz4v/agent-bus/releases/latest/download/install.sh | sh
@@ -79,7 +79,7 @@ For a broker that someone else runs. On Windows, see [Windows](docs/guide/window
    agent-bus register --broker https://broker-host:7700 --fingerprint SHA256:... --name <you> --invite ...
    ```
 
-3. Configure Claude Code:
+3. Configure Claude Code (or use [the plugin or a manual setup](docs/guide/claude-code.md)):
 
    ```sh
    agent-bus setup

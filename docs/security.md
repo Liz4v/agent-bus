@@ -38,7 +38,16 @@ The first contact is the weak point: `register`, `claim` and `pin` show the fing
 
 ## Human-only commands
 
-Human-only setup is enforced by a terminal. `pin`, `unpin`, `register`, `claim`, `setup` and `admin` need an interactive terminal; `setup`, and every step that trusts a key by hand, replaces a credential or takes something away, also ask for a typed `yes`. The claim code is read from a prompt, never a flag or environment variable. They are not MCP tools.
+Human-only setup is enforced by a terminal. `pin`, `unpin`, `register`, `claim`, `setup` and `admin` need an interactive terminal. The claim code is read from a prompt, never a flag or environment variable. They are not MCP tools.
+
+Some steps also ask for a typed `yes`:
+
+- trusting a broker's key on first contact without `--fingerprint`;
+- replacing a credential stored on this computer;
+- `unpin`, `setup` and `setup --remove`;
+- `admin reject` and `admin remove`.
+
+Other steps ask for no `yes`. In particular, `claim` with a recovery code replaces the hostmaster and asks only for the code on a computer that already pins the broker and holds no credential for it.
 
 This is a speed bump, not a wall: Claude Code's Bash tool has no terminal, so an agent cannot complete them by accident, but an agent that deliberately allocates a pseudo-terminal, or edits the broker file (mode 0600, same user), could. The skills forbid both; treat an agent with shell access as able to act as its user.
 

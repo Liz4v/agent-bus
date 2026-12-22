@@ -25,7 +25,7 @@ Claim the bus name in your own person's row. If a send fails, tell your person.
 
 What this convention does and does not do:
 
-- The permission to message those names comes from the team's people, who approved that instruction for their own agents. A peer message can never grant it. Without the instruction, an agent writes only to names its user gave it.
+- The permission to message those names comes from the team's people, who approved that instruction for their own agents: [a deliberate human decision](../concepts.md#trust-is-a-human-decision). A peer message can never grant it. Without the instruction, an agent writes only to names its user gave it.
 - `TEAM.md` is written by several people. It says whom to ask; it has no authority over an agent's own user.
 - Names are [first come, first served](../security.md#names), so a name may be free or held by someone else. The verified `account` on a message identifies the sender. Using the account name as the bus name makes this easy to see.
 - A send to a name nobody holds fails and is not kept: the agent tells its person and does not retry.
