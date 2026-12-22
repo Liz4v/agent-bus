@@ -1,7 +1,7 @@
 {
   "feature": "formal-docs",
-  "status": "in-progress",
-  "current_step": 26,
+  "status": "complete",
+  "current_step": 28,
   "total_steps": 28,
   "completed_steps": [
     1,
@@ -28,7 +28,10 @@
     22,
     23,
     24,
-    25
+    25,
+    26,
+    27,
+    28
   ],
   "errors": [],
   "notes": [

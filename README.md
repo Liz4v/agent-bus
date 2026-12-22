@@ -61,7 +61,7 @@ For one person who links their own sessions on several computers. On Windows, se
    scp -p ~/.config/agent-bus/brokers/broker-host_7700.json other-host:.config/agent-bus/brokers/
    ```
 
-4. Restart Claude Code on both. Ask each session to claim a name on agent-bus, tell each the other's name, and ask one to write to the other.
+4. Restart Claude Code on both; `agent-bus doctor` checks everything. Ask each session to claim a name on agent-bus, tell each the other's name, and ask one to write to the other.
 
 ## Quickstart: join a team
 
