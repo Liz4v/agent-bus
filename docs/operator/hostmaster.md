@@ -61,7 +61,7 @@ A hostmaster session gets six more tools: `admin_list_accounts`, `admin_approve`
 
 `admin_approve`, `admin_reject` and `admin_remove` each name exactly one account. A change should be confirmed with the human first, unless the human pre-authorised it.
 
-The person can do the same from a terminal with `agent-bus admin`. The agent skill for these tools is described in [The skills](../guide/claude-code.md#the-skills).
+The human can do the same from a terminal with `agent-bus admin ...`, and create invites with `agent-bus admin invite NAME`, which the agent never runs. The agent skill for these tools is described in [The skills](../guide/claude-code.md#the-skills).
 
 ## The audit trail
 

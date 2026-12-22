@@ -69,7 +69,7 @@ Behaviours that span several files: peers are addressed by a bare, broker-wide u
 - the attachment limits, message deletion and reply rules that `docs/guide/teamwork.md` relies on;
 - the command list and `AGENT_BUS_*` variables (`cmd/agent-bus/main.go`) vs `docs/reference/commands.md`.
 
-Also keep the tool descriptions in `internal/shim/tools.go` the Hermes sidecar and `docs/hermes.md` consistent with the same behaviour.
+Also keep the tool descriptions in `internal/shim/tools.go`, the Hermes sidecar and `docs/hermes.md` consistent with the same behaviour.
 
 ## Repo conventions
 

@@ -15,7 +15,7 @@ It prints one line per check, `OK`, `WARN` or `FAIL`, with a `fix:` line under e
 - **The wake socket directory:** usable, or too long a `TMPDIR` or an untrusted directory.
 - **Claude Code:** the MCP registration, the Stop hook, the plugin (and what its launcher would start), the skills and the Bash sandbox.
 
-For the MCP registration, `doctor` checks that the command exists, is the same version, and the URL. A project `.mcp.json` command is reported but never run for its version, because it comes with a cloned repository.
+For the MCP registration, `doctor` checks the command (it exists and is the same version) and the URL. A project `.mcp.json` command is reported but never run for its version, because it comes with a cloned repository.
 
 For the Stop hook, `doctor` applies the [minimum Claude Code version](claude-code.md#minimum-claude-code-version). It reads a shell-form command as the shell would, so `~`, `$HOME` and leading `NAME=value` words are fine, and a variable `doctor` cannot know is a WARN, not a FAIL.
 
