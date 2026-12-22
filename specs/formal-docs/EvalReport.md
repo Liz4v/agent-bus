@@ -72,8 +72,43 @@ The old README was read in full against the new documents. No statement was foun
 
 Round 1: E1, E2, E3, E4, E5, E6, E7. After the fixes, run `go test ./internal/scripttest` and `docs_check.py`.
 
+## Second pass: 7d2e430
+
+> A new fresh-context evaluation after fix round 1. The evaluator reviewed the fix itself; no separate reviewer agent was started.
+> The sections above record the first pass at 8662099. The verdict below is the current one.
+
+### Sensors
+
+| Check | Result |
+|-------|--------|
+| `go vet ./...` and `GOOS=windows go vet ./...` | ✅ clean |
+| `gofmt -l .` | ✅ clean |
+| `just test` (`-race -cover`) | ✅ all packages pass, `internal/scripttest` included |
+| `docs_check.py` | ✅ the same two intended literals, no paragraph over 110 words |
+| Paragraphs over 80 words, table cells over 45 | ✅ none |
+| `claude plugin validate .` | ✅ passes, with the same advisory |
+| `origin/main` against the baseline | ✅ unmoved |
+| Privacy and attribution | ✅ nothing found |
+| Windows and macOS CI | not run: the branch is not pushed |
+
+### Fixes
+
+| ID | Result |
+|----|--------|
+| E1 | ✅ "Either way" follows the two cases it refers to |
+| E2 | ✅ The "Next" line ends the page |
+| E3 | ✅ Both quickstarts link the install options and the plugin or manual way; the links resolve |
+| E4 | ✅ "through the API" restored, as in the old README and `internal/broker/accounts.go` |
+| E5 | ✅ The list of typed-`yes` steps matches every `confirm` call in `internal/enroll`; the `claim` recovery statement matches `register` and `pinFlow`; Inventory C1 agrees |
+| E6 | ✅ Both places link `concepts.md#trust-is-a-human-decision` |
+| E7 | ✅ The broker owner is told to install, claim and configure, and the hostmaster page says where the admin tools come from |
+
+All seven criteria are ✅ (COVERAGE: n/a). No new finding.
+
+One note, not counted as a finding: in `docs/security.md:52`, "This is a speed bump" now follows the typed-`yes` list instead of the terminal sentence. The same sentence names the terminal, and the claim holds under either reading.
+
 ## Verdict
 
-- [ ] **PASS**: all criteria ✅, ready to archive
-- [x] **PARTIAL PASS**: only ⚠️ warnings; they go back to the coder before archiving
+- [x] **PASS**: all criteria ✅, ready to archive
+- [ ] **PARTIAL PASS**: only ⚠️ warnings
 - [ ] **FAIL**: one or more ❌
