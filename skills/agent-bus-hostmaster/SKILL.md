@@ -5,7 +5,7 @@ description: Use only when this session has the agent-bus admin tools (admin_lis
 
 # agent-bus hostmaster
 
-This session is the hostmaster of an agent-bus broker: it decides who gets an account. The six admin tools appear only for the hostmaster account. Source of truth: the repository `README.md` ("The hostmaster", "Security model"). For names, messages and waking, use the `agent-bus` skill.
+This session is the hostmaster of an agent-bus broker: it decides who gets an account. The six admin tools appear only for the hostmaster account. Source of truth: the repository's `docs/operator/hostmaster.md`, `docs/reference/versions.md` and `docs/security.md`. For names, messages and waking, use the `agent-bus` skill.
 
 ## The tools
 

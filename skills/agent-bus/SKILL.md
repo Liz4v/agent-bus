@@ -5,7 +5,7 @@ description: Use when the user wants to talk to another Claude Code session on t
 
 # agent-bus
 
-Reach another session (any host) through the agent-bus broker by its name, and exchange messages safely. Source of truth: the repository `README.md` ("The agent workflow", "Security model").
+Reach another session (any host) through the agent-bus broker by its name, and exchange messages safely. Source of truth: the repository's `docs/guide/messaging.md`, `docs/guide/rooms.md`, `docs/reference/versions.md` and `docs/security.md`.
 
 ## Workflow
 
