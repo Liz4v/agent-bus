@@ -42,7 +42,7 @@ The claim code is the one secret the broker logs, so anyone who can read its jou
 2. Get a code: read it from the journal, or run `sudo agent-bus broker recover`, which prints a fresh code without logging it and invalidates the logged one.
 3. On your own machine, as the future hostmaster, [install the binary](../guide/install.md).
 4. There, run `agent-bus claim --broker https://broker-host:7700 --name <you>` in a terminal (see [Get an account](../guide/account.md#check-the-brokers-key)).
-5. There too, [configure Claude Code](../guide/claude-code.md), with `agent-bus setup` or the plugin, and restart it. The hostmaster's agent gets the admin tools this way.
+5. There too, connect your agent and restart it: [Claude Code](../guide/claude-code.md), with `agent-bus setup` or the plugin, [Hermes Agent](../hermes.md) or [another MCP client](../guide/other-clients.md). The hostmaster's agent gets the admin tools this way.
 
 `claim` prompts for the claim code. It is never a flag or an environment variable, so it stays out of shell history.
 

@@ -59,7 +59,7 @@ A registration that arrives while the broker is at its account limit still waits
 
 A hostmaster session gets six more tools: `admin_list_accounts`, `admin_approve`, `admin_reject`, `admin_remove`, `admin_set_max_accounts` and `admin_subscribe`. They appear only after a restart following `agent-bus claim`, because the hint in the broker file is read at start; `agent-bus status` refreshes the hint.
 
-The agent gets them on a machine where you [installed the binary](../guide/install.md), claimed the broker and [configured Claude Code](../guide/claude-code.md).
+The agent gets them on a machine where you [installed the binary](../guide/install.md), claimed the broker and connected the agent ([Claude Code](../guide/claude-code.md), [Hermes Agent](../hermes.md) or [another MCP client](../guide/other-clients.md)).
 
 `admin_approve`, `admin_reject` and `admin_remove` each name exactly one account. A change should be confirmed with the human first, unless the human pre-authorised it.
 

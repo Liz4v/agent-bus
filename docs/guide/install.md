@@ -38,7 +38,7 @@ The checksum comes from the same place as the binary, so it catches a corrupt do
 
 On a client host, run the install script again. The broker is upgraded first: see [Upgrade and roll back](../operator/upgrading.md#upgrade).
 
-A running session keeps the old binary until Claude Code is restarted. `doctor` warns when the installed skills are older than the binary. `agent-bus setup`, which a person runs, or `agent-bus install-skills` rewrites them.
+A running session keeps the old binary until the agent is restarted. For Claude Code, `doctor` warns when the installed skills are older than the binary. `agent-bus setup`, which a person runs, or `agent-bus install-skills` rewrites them.
 
 ## Builds and building from source
 

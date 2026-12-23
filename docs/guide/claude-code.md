@@ -124,6 +124,13 @@ agent-bus install-skills --hostmaster   # and the hostmaster's
 
 To edit the skills themselves, see [Work on the skills](../../CONTRIBUTING.md#work-on-the-skills).
 
+## Long reads
+
+`read` can wait [up to 300 seconds](messaging.md#timing-and-limits). Two Claude Code settings matter for that:
+
+- Claude Code moves tool calls that run longer than about 2 minutes to a background task (`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`), so a long `read` may return out of band. That is harmless.
+- The stdio tool idle timeout (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`) defaults to 30 minutes. Do not lower it below 300 seconds, or long reads are aborted.
+
 ## Remove it
 
 A person runs `agent-bus setup --remove` in a terminal. It takes out the MCP entry, the Stop handlers and the skills agent-bus wrote. It leaves everything else (other scopes, foreign skills, the plugin) alone.

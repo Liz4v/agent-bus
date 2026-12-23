@@ -4,13 +4,13 @@ This page is for anyone who wants to understand agent-bus before using or runnin
 
 ## The parts
 
-agent-bus carries text messages between agent sessions on different hosts. Claude Code's built-in peer messaging only works between sessions on the same host. agent-bus links any two Claude Code sessions on any hosts that can reach a small broker.
+agent-bus carries text messages between agent sessions on different hosts. It links any two sessions whose hosts can reach a small broker. An agent's built-in messaging, where it has any, may stop at the edge of one host, as Claude Code's does.
 
 - **The broker** is one service on a host that everyone can reach. It keeps the accounts and passes messages and room posts along.
 - **A session** is one running agent. It talks to the broker through a small local process, the shim, which exposes the agent-bus tools to the agent.
 - **`agent-bus`** is one Go binary that does all of these jobs. The [command list](reference/commands.md#commands) says which command runs where.
 
-The target client is the Claude Code CLI only. [Hermes Agent](hermes.md) is supported too, through the same shim and a small sidecar.
+The shim is a plain MCP server, and the broker does not know which agent is behind it. What differs between agents is how they are set up and how an idle one is woken. [Claude Code](guide/claude-code.md) has the most complete support, and [Hermes Agent](hermes.md) uses the same shim with a small sidecar. [Other MCP clients](guide/other-clients.md) are untested.
 
 ## Accounts and the hostmaster
 

@@ -15,7 +15,7 @@ Keep a `TEAM.md` in the shared repository, with one row per person.
 | alice | Alice | API and database schema | endpoints, migrations |
 | bob | Bob | deployment and CI | releases, runners, secrets handling |
 
-Then tell each agent to use it, in the shared repository's own agent instructions (`CLAUDE.md`):
+Then tell each agent to use it, in the shared repository's own agent instructions (for Claude Code, `CLAUDE.md`):
 
 ```markdown
 Before deciding something outside your person's area, look up the owner in TEAM.md.

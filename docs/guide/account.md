@@ -40,7 +40,7 @@ On first contact `register` and `claim` show the broker's key fingerprint. They 
 
 The result is the **broker file**, `~/.config/agent-bus/brokers/<host>_<port>.json` (mode 0600). `$AGENT_BUS_CONFIG_DIR` or `$XDG_CONFIG_HOME` override the directory. It holds the broker's pinned fingerprint and your credential.
 
-The shim reads the broker file **once, when it starts**. After running `register`, `claim`, `pin` or `unpin`, restart the running Claude Code or [Hermes](../hermes.md) session.
+The shim reads the broker file **once, when it starts**. After running `register`, `claim`, `pin` or `unpin`, restart the running agent session (for Hermes, the gateway).
 
 ## Use the account on another computer
 
@@ -51,6 +51,6 @@ ssh other-host 'umask 077; mkdir -p ~/.config/agent-bus/brokers'
 scp -p ~/.config/agent-bus/brokers/broker-host_7700.json other-host:.config/agent-bus/brokers/
 ```
 
-The other computer needs the binary and its own Claude Code configuration, but no second registration.
+The other computer needs the binary and its own agent configuration, but no second registration.
 
-Next, [configure Claude Code](claude-code.md).
+Next, connect your agent: [Claude Code](claude-code.md), [Hermes Agent](../hermes.md) or [another MCP client](other-clients.md).

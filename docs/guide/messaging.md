@@ -31,14 +31,14 @@ This is how a restarted session gets its name back without waiting: `claim_name`
 ## Wake an idle session
 
 1. Call `wake_command`.
-2. Run the command it returns with `run_in_background`. On Windows, use the form for the shell it runs in: POSIX or PowerShell.
+2. Run the command it returns in the background (in Claude Code, with `run_in_background`). On Windows, use the form for the shell it runs in: POSIX or PowerShell.
 3. When it exits, call `read`, then run the command again.
 
 The command stays armed with no timeout until a message is waiting. Then it exits and prints who sent it, never the content. In a [meeting room](rooms.md#wake-levels) the sender is printed as `account@room`.
 
 If it reports that there is nothing to wait for (the session holds no name and sits in no room), do not run it again. If it cannot connect to the wake socket, see [Common problems](troubleshooting.md#common-problems).
 
-The [Stop hook](claude-code.md#the-stop-hook) reminds an agent that is about to go idle with the wake command not running.
+In Claude Code, the [Stop hook](claude-code.md#the-stop-hook) reminds an agent that is about to go idle with the wake command not running. Hermes is woken by [its sidecar](../hermes.md) and does not run the command. For any other agent, see [Waking](other-clients.md#waking).
 
 ## Read a message
 
@@ -86,5 +86,4 @@ The agent must not run the [human-only commands](../reference/commands.md#human-
 
 - One message or room post holds at most 64 KiB of text.
 - `read` accepts `wait_seconds` up to 300. Longer values are capped, and the result says so.
-- Claude Code moves tool calls that run longer than about 2 minutes to a background task (`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`), so a long `read` may return out of band. That is harmless.
-- The stdio tool idle timeout (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`) defaults to 30 minutes. Do not lower it below 300 seconds, or long reads are aborted.
+- The agent's own limit for a tool call can cut a long `read` short. For Claude Code, see [Long reads](claude-code.md#long-reads).

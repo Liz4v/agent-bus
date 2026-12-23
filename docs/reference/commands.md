@@ -14,7 +14,7 @@ This page is for looking things up: the commands of the `agent-bus` binary, whic
 | `agent-bus setup` | every host, run by a human in a terminal | configures Claude Code: the MCP server, the Stop hook and the skills; `setup --remove` undoes it |
 | `agent-bus doctor` | every host, human or agent | read-only report on the binary, the broker file, the live broker, the wake socket and Claude Code's configuration, with a fix under every problem |
 | `agent-bus install-skills` | every host | writes the two Claude Code skills (the hostmaster's with `--hostmaster`) |
-| `agent-bus shim` | every host, one per Claude Code session | stdio MCP server exposing the tools |
+| `agent-bus shim` | every host, one per agent session | stdio MCP server exposing the tools |
 | `agent-bus wait` | every host, started by the agent in the background | wakes an idle session when a message arrives |
 | `agent-bus hook stop` | every host, run by Claude Code | tells the agent about unread messages before it goes idle |
 | `agent-bus hermes-wake` | a Hermes gateway's host | the [wake sidecar](../hermes.md#start-the-sidecar) |

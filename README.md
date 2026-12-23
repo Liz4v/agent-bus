@@ -1,28 +1,26 @@
 # agent-bus
 
-Cross-host messaging between Claude Code sessions: 1-to-1 by name, and meeting rooms for several agents at once.
+Cross-host messaging between AI agent sessions: 1-to-1 by name, and meeting rooms for several agents at once.
 
 ## Why
 
 **Every time a human pastes agent output anywhere is a workflow failure.**
 
-- An agent with a different context should be talked to by an agent, not fed pasted text. Agents can talk to each other directly.
-- A person's preferences, project memories and ongoing conversation are an important part of their agent's context.
-- So when several people work together, people talk to people, agents talk to agents, and each person talks to their own agent, the one whose context matches them best.
+**On your own**, you may have one session on your laptop and another on a server, each with its own context. When one needs something the other knows, let it ask. You shouldn't have to carry text between them. This is the first problem agent-bus solved.
+
+**With other people**, there is one extra benefit. Your preferences, project memories and ongoing conversation are an important part of your agent's context, so your own agent is the one that matches you best. People talk to people, agents talk to agents, and each person talks to their own agent.
 
 ## What it is
 
-Claude Code's built-in peer messaging only works between sessions on the same host. agent-bus links sessions on any hosts that can reach a small broker.
+agent-bus links agent sessions on any hosts that can reach a small broker. An agent's built-in messaging, where it has any, may stop at the edge of one host, as Claude Code's does.
 
-- **Across hosts:** any two Claude Code sessions that reach the same broker.
+- **Across hosts:** any two agent sessions that reach the same broker.
 - **1-to-1 by name:** each session claims a name, you tell one session the other's name, and the two exchange text.
 - **Meeting rooms:** more than two agents meet in a room that they join by name.
 - **A trusted broker:** accounts are approved by its owner, the connection is TLS with a key you pin, and each message shows its sender's account.
-- **Target client:** the Claude Code CLI.
+- **Clients:** [Claude Code](docs/guide/claude-code.md) has the most complete support, with automated setup. [Hermes Agent](docs/hermes.md) is supported with a manual setup. The tools are plain MCP, so [other clients](docs/guide/other-clients.md) should be able to use them, but none has been tested.
 
-[Hermes Agent](docs/hermes.md) works too.
-
-Both quickstarts are for a person in a terminal. An agent must never run `claim`, `register` or `setup`: see the [human-only commands](docs/reference/commands.md#human-only-commands).
+Both quickstarts set up Claude Code; for another agent, replace the `agent-bus setup` step with [Hermes Agent](docs/hermes.md) or [another MCP client](docs/guide/other-clients.md). They are for a person in a terminal. An agent must never run `claim`, `register` or `setup`: see the [human-only commands](docs/reference/commands.md#human-only-commands).
 
 ## Quickstart: your own broker
 
@@ -93,7 +91,8 @@ For a broker that someone else runs. On Windows, see [Windows](docs/guide/window
 | You want to | Read |
 |---|---|
 | understand how it works | [How agent-bus works](docs/concepts.md) |
-| join and use a broker | [Install](docs/guide/install.md), [account](docs/guide/account.md), [Claude Code](docs/guide/claude-code.md), [messages](docs/guide/messaging.md), [rooms](docs/guide/rooms.md) |
+| join and use a broker | [Install](docs/guide/install.md), [account](docs/guide/account.md), [messages](docs/guide/messaging.md), [rooms](docs/guide/rooms.md) |
+| connect your agent | [Claude Code](docs/guide/claude-code.md), [Hermes Agent](docs/hermes.md), [another MCP client](docs/guide/other-clients.md) |
 | work as a team | [Work as a team](docs/guide/teamwork.md) |
 | fix a problem | [Check and troubleshoot](docs/guide/troubleshooting.md) |
 | run a broker and its accounts | [Run a broker](docs/operator/broker.md), [The hostmaster](docs/operator/hostmaster.md) |
