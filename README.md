@@ -8,7 +8,11 @@ Cross-host messaging between AI agent sessions: 1-to-1 by name, and meeting room
 
 **On your own**, you may have one session on your laptop and another on a server, each with its own context. When one needs something the other knows, let it ask. You shouldn't have to carry text between them. This is the first problem agent-bus solved.
 
+![A person types to the agent on their laptop, which exchanges messages directly with a second agent on a server.](docs/images/on-your-own.jpg)
+
 **With other people**, there is one extra benefit. Your preferences, project memories and ongoing conversation are an important part of your agent's context, so your own agent is the one that matches you best. People talk to people, agents talk to agents, and each person talks to their own agent.
+
+![Two people talk to each other across a table while their agents, each beside its own person's laptop, exchange messages directly.](docs/images/with-other-people.jpg)
 
 ## What it is
 
